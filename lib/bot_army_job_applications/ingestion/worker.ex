@@ -7,7 +7,16 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
   use GenServer
   require Logger
 
-  @default_interval_ms 6 * 60 * 60 * 1000  # 6 hours
+  # 6 hours
+  @default_interval_ms 6 * 60 * 60 * 1000
+
+  # A period of six hours measured from boot means the first fetch happens six
+  # hours after every restart — and every deploy restarts the bot, so a bot that
+  # is deployed more often than the interval never fetches at all. That is not
+  # hypothetical: mini logged `started with 0 board(s)` from 2026-04 until the
+  # pillar was fixed, and once boards arrived the timer still had to elapse.
+  # Fetch once, shortly after boot, then on the interval.
+  @boot_delay_ms 30_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -22,16 +31,40 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
 
   @impl true
   def init(opts) do
-    interval_ms = Keyword.get(opts, :interval_ms) ||
-                  Application.get_env(:bot_army_job_applications, :ingestion_interval_ms, @default_interval_ms)
+    interval_ms =
+      Keyword.get(opts, :interval_ms) ||
+        Application.get_env(
+          :bot_army_job_applications,
+          :ingestion_interval_ms,
+          @default_interval_ms
+        )
+
     boards = get_boards()
 
-    if interval_ms > 0 do
-      Process.send_after(self(), :tick, interval_ms)
+    case first_tick_delay_ms(interval_ms, length(boards)) do
+      nil -> :ok
+      delay -> Process.send_after(self(), :tick, delay)
     end
 
-    Logger.info("IngestionWorker started with #{length(boards)} board(s), interval=#{interval_ms}ms")
+    Logger.info(
+      "IngestionWorker started with #{length(boards)} board(s), interval=#{interval_ms}ms"
+    )
+
     {:ok, %{interval_ms: interval_ms, boards: boards}}
+  end
+
+  @doc """
+  When to run the first fetch after boot, or `nil` for never.
+
+  `nil` when the worker is disabled (`interval_ms <= 0`) or there is nothing to
+  fetch: a zero-board worker that logs a fetch every six hours is noise.
+  """
+  def first_tick_delay_ms(interval_ms, board_count) do
+    cond do
+      interval_ms <= 0 -> nil
+      board_count > 0 -> min(@boot_delay_ms, interval_ms)
+      true -> nil
+    end
   end
 
   @impl true
@@ -43,9 +76,11 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
   @impl true
   def handle_info(:tick, state) do
     _ = run_fetch_all(state.boards)
+
     if state.interval_ms > 0 do
       Process.send_after(self(), :tick, state.interval_ms)
     end
+
     {:noreply, state}
   end
 
@@ -58,13 +93,20 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
       end)
 
     created = results |> List.flatten() |> length()
-    Logger.info("Ingestion fetch done: #{length(boards)} boards, #{created} listing(s) published for ingest")
+
+    Logger.info(
+      "Ingestion fetch done: #{length(boards)} boards, #{created} listing(s) published for ingest"
+    )
+
     results
   end
 
   defp fetch_board(%{source: "greenhouse", board_token: token} = board) do
     company = Map.get(board, :company_name, token)
-    case BotArmyJobApplications.Ingestion.GreenhouseFetcher.fetch_jobs(token, company_name: company) do
+
+    case BotArmyJobApplications.Ingestion.GreenhouseFetcher.fetch_jobs(token,
+           company_name: company
+         ) do
       {:ok, listings} ->
         Enum.each(listings, &BotArmyJobApplications.NATS.Publisher.publish_listing_ingest/1)
         listings
@@ -77,6 +119,7 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
 
   defp fetch_board(%{source: "lever", site: site} = board) do
     company = Map.get(board, :company_name, site)
+
     case BotArmyJobApplications.Ingestion.LeverFetcher.fetch_jobs(site, company_name: company) do
       {:ok, listings} ->
         Enum.each(listings, &BotArmyJobApplications.NATS.Publisher.publish_listing_ingest/1)
@@ -99,11 +142,14 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
   end
 
   defp normalize_board(%{source: _} = b), do: b
+
   defp normalize_board(%{"source" => "greenhouse", "board_token" => token} = b) do
     %{source: "greenhouse", board_token: token, company_name: b["company_name"] || token}
   end
+
   defp normalize_board(%{"source" => "lever", "site" => site} = b) do
     %{source: "lever", site: site, company_name: b["company_name"] || site}
   end
+
   defp normalize_board(b), do: b
 end
