@@ -119,8 +119,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
         BotArmyJobApplications.Handlers.EmailSignalHandler.handle_email_signal(message)
 
       "job.listings.ingest" ->
-        payload = message["payload"] || message
-        BotArmyJobApplications.Handlers.IngestHandler.handle_ingest(payload)
+        # The handler takes the envelope and unwraps `payload` itself. This used
+        # to unwrap first, so the handler's `message["payload"] || %{}` found
+        # nothing and every ingest was skipped for a missing company — one of
+        # the two reasons `listings` sat at zero rows while ingest "worked".
+        BotArmyJobApplications.Handlers.IngestHandler.handle_ingest(message)
 
       "job.listings.fetch.request" ->
         BotArmyJobApplications.Ingestion.Worker.run_fetch()
@@ -268,12 +271,18 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       case Jason.decode(body) do
         {:ok, %{"application_id" => app_id}} when is_binary(app_id) ->
           case application_store().get(tenant_id(), app_id) do
-            {:ok, app} -> BotArmyLibraryRuntime.NATS.Reply.ok(%{"application" => app})
-            {:error, :not_found} -> BotArmyLibraryRuntime.NATS.Reply.error("not_found", :not_found)
+            {:ok, app} ->
+              BotArmyLibraryRuntime.NATS.Reply.ok(%{"application" => app})
+
+            {:error, :not_found} ->
+              BotArmyLibraryRuntime.NATS.Reply.error("not_found", :not_found)
           end
 
         _ ->
-          BotArmyLibraryRuntime.NATS.Reply.error("missing application_id", :missing_application_id)
+          BotArmyLibraryRuntime.NATS.Reply.error(
+            "missing application_id",
+            :missing_application_id
+          )
       end
 
     if state.conn do
@@ -421,8 +430,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     # Request/reply: return list of applications for LiveView
     response =
       case application_store().list(tenant_id()) do
-        {:ok, applications} -> BotArmyLibraryRuntime.NATS.Reply.ok(%{"applications" => applications})
-        _ -> BotArmyLibraryRuntime.NATS.Reply.error("failed to list applications", :list_failed)
+        {:ok, applications} ->
+          BotArmyLibraryRuntime.NATS.Reply.ok(%{"applications" => applications})
+
+        _ ->
+          BotArmyLibraryRuntime.NATS.Reply.error("failed to list applications", :list_failed)
       end
 
     if state.conn do
@@ -539,8 +551,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       case Jason.decode(body) do
         {:ok, %{"resume_id" => resume_id}} when is_binary(resume_id) ->
           case resume_store().get(tenant_id(), resume_id) do
-            {:ok, resume} -> BotArmyLibraryRuntime.NATS.Reply.ok(%{"resume" => resume})
-            {:error, :not_found} -> BotArmyLibraryRuntime.NATS.Reply.error("not_found", :not_found)
+            {:ok, resume} ->
+              BotArmyLibraryRuntime.NATS.Reply.ok(%{"resume" => resume})
+
+            {:error, :not_found} ->
+              BotArmyLibraryRuntime.NATS.Reply.error("not_found", :not_found)
           end
 
         _ ->
@@ -569,7 +584,10 @@ defmodule BotArmyJobApplications.NATS.Consumer do
           if result["ok"] == true do
             BotArmyLibraryRuntime.NATS.Reply.ok(Map.delete(result, "ok"))
           else
-            BotArmyLibraryRuntime.NATS.Reply.error(result["error"] || "create failed", :create_failed)
+            BotArmyLibraryRuntime.NATS.Reply.error(
+              result["error"] || "create failed",
+              :create_failed
+            )
           end
 
         _ ->
@@ -600,7 +618,10 @@ defmodule BotArmyJobApplications.NATS.Consumer do
           if result["ok"] == true do
             BotArmyLibraryRuntime.NATS.Reply.ok(Map.delete(result, "ok"))
           else
-            BotArmyLibraryRuntime.NATS.Reply.error(result["error"] || "import failed", :import_failed)
+            BotArmyLibraryRuntime.NATS.Reply.error(
+              result["error"] || "import failed",
+              :import_failed
+            )
           end
 
         _ ->
@@ -631,7 +652,10 @@ defmodule BotArmyJobApplications.NATS.Consumer do
             BotArmyJobApplications.Handlers.RecommendationHandler.rescore_all()
             BotArmyLibraryRuntime.NATS.Reply.ok(Map.delete(result, "ok"))
           else
-            BotArmyLibraryRuntime.NATS.Reply.error(result["error"] || "update failed", :update_failed)
+            BotArmyLibraryRuntime.NATS.Reply.error(
+              result["error"] || "update failed",
+              :update_failed
+            )
           end
 
         _ ->
@@ -660,7 +684,10 @@ defmodule BotArmyJobApplications.NATS.Consumer do
           if result["ok"] == true do
             BotArmyLibraryRuntime.NATS.Reply.ok(Map.delete(result, "ok"))
           else
-            BotArmyLibraryRuntime.NATS.Reply.error(result["error"] || "delete failed", :delete_failed)
+            BotArmyLibraryRuntime.NATS.Reply.error(
+              result["error"] || "delete failed",
+              :delete_failed
+            )
           end
 
         _ ->
