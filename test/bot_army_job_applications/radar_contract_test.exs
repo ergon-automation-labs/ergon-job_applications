@@ -42,6 +42,15 @@ defmodule BotArmyJobApplications.RadarContractTest do
     end
   end
 
+  describe "translation budget" do
+    test "the LLM budget exceeds the latency measured on the local provider" do
+      # The same prompt answered in 60.8 s on mini's local_ollama (2026-12-11).
+      # The library default is 10 s, which is how "every listing timed out"
+      # happened while the model was still writing.
+      assert BotArmyJobApplications.ParadigmTranslator.request_timeout_ms() > 60_000
+    end
+  end
+
   describe "registry and subscriptions" do
     test "every advertised subject is actually subscribed to" do
       subscribed = Consumer.subscriptions_list()

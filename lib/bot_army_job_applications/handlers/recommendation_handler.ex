@@ -295,9 +295,12 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   defp handle_translation_success(listing, translation, tenant_id) do
     listing_id = listing["id"]
 
-    # Store translation in listing metadata
+    # Store translation in listing metadata. `synthesized_at` is stamped here so
+    # the column has a writer: a "when was this synthesized" field with no
+    # writer is a null that looks like "not ready yet" forever.
     case listing_store().update(tenant_id, listing_id, %{
-           "paradigm_translation" => translation
+           "paradigm_translation" => translation,
+           "synthesized_at" => DateTime.utc_now() |> DateTime.to_naive()
          }) do
       {:ok, _} ->
         Logger.info("Stored paradigm translation for listing #{listing_id}")

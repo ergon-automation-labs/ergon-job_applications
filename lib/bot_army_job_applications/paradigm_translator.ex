@@ -6,6 +6,13 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
 
   require Logger
 
+  # Measured, not guessed: the same prompt against mini's `local_ollama`
+  # answered in 60.8 s (12:49 on 2026-12-11). The library default is 10 s, so
+  # every translation "timed out" while the model was still writing the attack
+  # plan. This call already runs inside a `Task.start`, so the budget costs
+  # nothing but patience.
+  @translation_timeout_ms 180_000
+
   @doc """
   Analyze a job listing and synthesize a strategic attack plan.
   """
@@ -65,6 +72,14 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     """
   end
 
+  @doc """
+  How long a translation may take, in milliseconds.
+
+  Public so the number can be asserted against the provider it was measured on
+  rather than re-derived by watching a log line say `:timeout`.
+  """
+  def request_timeout_ms, do: @translation_timeout_ms
+
   defp request_translation(prompt) do
     payload = %{
       "prompt_context" => %{"prompt" => prompt},
@@ -73,7 +88,9 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
       "think" => false
     }
 
-    case BotArmyLibraryRuntime.NATS.Publisher.request("llm.request.chat", payload) do
+    case BotArmyLibraryRuntime.NATS.Publisher.request("llm.request.chat", payload,
+           timeout_ms: @translation_timeout_ms
+         ) do
       {:ok, %{"ok" => true} = reply} ->
         {:ok, parse_json_response(reply)}
 
