@@ -14,6 +14,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   require Logger
 
   alias BotArmyJobApplications.{
+    ParadigmTranslator,
     RecommendationScorer,
     ListingStore,
     ResumeStore,
@@ -166,6 +167,8 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
     end
   end
 
+  def handle_llm_score_response(_), do: :ok
+
   defp process_llm_score(tenant_id, listing_id, resume_id, score, reason, user_id) do
     Logger.info(
       "LLM scored listing #{listing_id} (resume: #{resume_id}): #{(score * 100) |> trunc()}%"
@@ -197,8 +200,6 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       end
     end
   end
-
-  def handle_llm_score_response(_), do: :ok
 
   @doc """
   Auto-score a newly ingested listing.
@@ -275,7 +276,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       )
 
       Task.start(fn ->
-        case BotArmyJobApplications.ParadigmTranslator.translate(listing) do
+        case ParadigmTranslator.translate(listing) do
           {:ok, translation} ->
             handle_translation_success(listing, translation, tenant_id)
 
@@ -333,7 +334,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   signal (see `handle_translation_success/3`).
   """
   def synthesize_listing(listing, tenant_id) do
-    case ParadigmTranslator.translate(listing) do
+    case translator_module().translate(listing) do
       {:ok, translation} ->
         with {:ok, _stored} <- persist_translation(listing, translation, tenant_id) do
           {:ok, translation}
@@ -344,6 +345,17 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
         {:error, reason}
     end
   end
+
+  @doc """
+  The module the synthesize path calls.
+
+  Public so a missing alias is a failing test instead of a runtime crash: the
+  bare alias `ParadigmTranslator` compiled to `Elixir.ParadigmTranslator`, which
+  does not exist, so every `force: true` synthesize raised `UndefinedFunctionError`
+  after the caller had already been told `status: "started"`. The compiler warns
+  about this; the release does not treat warnings as errors.
+  """
+  def translator_module, do: ParadigmTranslator
 
   @doc """
   What should a Synthesize click do? Public and pure so the answer is assertable

@@ -138,6 +138,17 @@ defmodule BotArmyJobApplications.RadarContractTest do
     test "a listing with no translation starts" do
       assert :start = RecommendationHandler.synthesis_plan(@unsynthesized, false)
     end
+
+    test "the module the synthesize path calls exists" do
+      # 0.2.108 called a bare `ParadigmTranslator`, which compiles to
+      # `Elixir.ParadigmTranslator` — a module that does not exist. The compile
+      # warning was ignored, the door answered `status: "started"`, and the task
+      # then raised. Assert the seam, not the provider.
+      assert Code.ensure_loaded?(RecommendationHandler.translator_module()),
+             "#{inspect(RecommendationHandler.translator_module())} is not a loaded module"
+
+      assert function_exported?(RecommendationHandler.translator_module(), :translate, 1)
+    end
   end
 
   describe "translation_event/3 — the completion reader's shape" do
