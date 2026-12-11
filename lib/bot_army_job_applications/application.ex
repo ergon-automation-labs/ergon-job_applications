@@ -119,8 +119,24 @@ defmodule BotArmyJobApplications.Application do
       do: children,
       else: [
         {BotArmyLibraryRuntime.Health.Responder,
-         [bot_name: :job_applications, repo: BotArmyJobApplications.Repo, version: "0.2.55"]}
+         [bot_name: :job_applications, repo: BotArmyJobApplications.Repo, version: app_version()]}
         | children
       ]
+  end
+
+  @doc """
+  The version this beam reports on its health door.
+
+  This was the literal `"0.2.55"` in the child spec, so for 54 releases the
+  health door reported a version that no running release had. `make
+  verify-bot-nats` therefore could not prove a deploy: a beam whose database
+  was missing the radar migration still answered `"status":"healthy"`.
+  The version has to come from the application, not from a copy of it.
+  """
+  def app_version do
+    case Application.spec(:bot_army_job_applications, :vsn) do
+      nil -> "unknown"
+      vsn -> to_string(vsn)
+    end
   end
 end

@@ -225,4 +225,14 @@ defmodule BotArmyJobApplications.RadarContractTest do
       assert "job.listings.list" in subscribed
     end
   end
+
+  describe "the version the health door reports" do
+    test "comes from the application, not from a stale literal" do
+      # The child spec used to pass `version: "0.2.55"`, which no running
+      # release had for 54 versions, so a deploy could not be proven from
+      # `bot.job_applications.health`.
+      assert BotArmyJobApplications.Application.app_version() ==
+               Mix.Project.config()[:version]
+    end
+  end
 end
