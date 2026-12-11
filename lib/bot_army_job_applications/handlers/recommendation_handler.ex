@@ -201,6 +201,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
 
   Fired from IngestHandler after successful listing creation.
   Gets default resume and fires async LLM scoring request.
+  If the listing has a high sieve_score, it also triggers a Paradigm Translation.
   """
   def score_listing_async(listing, tenant_id) when is_map(listing) do
     case get_default_resume(tenant_id, nil) do
@@ -208,6 +209,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
         listing_id = listing["id"]
         resume_id = resume["id"]
 
+        # 1. Standard LLM scoring
         prompt = RecommendationScorer.build_llm_prompt(listing, resume)
 
         Logger.info("Firing async LLM recommendation request for listing #{listing_id}")
@@ -225,9 +227,77 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
           }
         )
 
+        # 2. Sovereign Paradigm Translation (for high-signal matches)
+        sieve_score = listing["sieve_score"]
+
+        if is_integer(sieve_score) and sieve_score >= 7 do
+          Logger.info(
+            "Listing #{listing_id} is high-signal (sieve_score: #{sieve_score}). Triggering Paradigm Translation."
+          )
+
+          Task.start(fn ->
+            case BotArmyJobApplications.ParadigmTranslator.translate(listing, tenant_id) do
+              {:ok, translation} ->
+                handle_translation_success(listing, translation, tenant_id)
+
+              {:error, reason} ->
+                Logger.error(
+                  "Paradigm translation failed for listing #{listing_id}: #{inspect(reason)}"
+                )
+            end
+          end)
+        end
+
       {:error, reason} ->
         Logger.warning("Could not auto-score listing: #{inspect(reason)}")
     end
+  end
+
+  defp handle_translation_success(listing, translation, tenant_id) do
+    listing_id = listing["id"]
+
+    # Store translation in listing metadata
+    case listing_store().update(tenant_id, listing_id, %{
+           "paradigm_translation" => translation
+         }) do
+      {:ok, _} ->
+        Logger.info("Stored paradigm translation for listing #{listing_id}")
+
+        # Push high-fidelity signal to GTD
+        publish_sovereign_signal(listing, translation, tenant_id)
+
+      {:error, reason} ->
+        Logger.error("Failed to store translation for listing #{listing_id}: #{inspect(reason)}")
+    end
+  end
+
+  defp publish_sovereign_signal(listing, translation, tenant_id) do
+    company = listing["company"]
+    role = listing["role_title"]
+
+    message = "🎯 Sovereign Signal: #{company} — #{role}. Match: #{translation["paradigm_match"]}"
+
+    event = %{
+      "event" => "gtd.inbox.add",
+      "event_id" => UUID.uuid4() |> to_string(),
+      "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "source" => "bot_army_job_applications",
+      "source_node" => node() |> Atom.to_string(),
+      "triggered_by" => "job_applications.paradigm_translator",
+      "schema_version" => "1.0",
+      "tenant_id" => tenant_id,
+      "payload" => %{
+        "item" => message,
+        "source_domain" => "sovereign_signal",
+        "source_metadata" => %{
+          "listing_id" => listing["id"],
+          "attack_plan" => translation["attack_plan"],
+          "detected_pain" => translation["detected_pain"]
+        }
+      }
+    }
+
+    Publisher.publish(event)
   end
 
   def score_listing_async(_), do: :ok

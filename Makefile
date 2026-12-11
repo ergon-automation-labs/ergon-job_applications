@@ -203,7 +203,7 @@ publish-release:
 		echo "Failed to resolve version from mix.exs"; \
 		exit 1; \
 	fi; \
-	TARBALL=job_applications_bot-$$VERSION.tar.gz; \
+	TARBALL="bot_army_job_applications_bot-$$VERSION.tar.gz"; \
 	echo "Version: $$VERSION"; \
 	echo ""; \
 	if [ -f "$$TARBALL" ]; then \

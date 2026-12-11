@@ -25,7 +25,10 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
     company = payload["company"] || payload["company_name"]
     role_title = payload["role_title"] || payload["title"]
     jd_url = payload["jd_url"] || payload["source_url"] || payload["url"]
-    Logger.debug("IngestHandler fields: company=#{inspect(company)}, role_title=#{inspect(role_title)}")
+
+    Logger.debug(
+      "IngestHandler fields: company=#{inspect(company)}, role_title=#{inspect(role_title)}"
+    )
 
     if blank?(company) or blank?(role_title) do
       Logger.warning("Ingest skipped: missing company or role_title")
@@ -45,7 +48,11 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
             {:ok, listing} ->
               publish_listing_new(listing, tenant_id, user_id)
               # Fire async LLM recommendation scoring
-              BotArmyJobApplications.Handlers.RecommendationHandler.score_listing_async(listing, tenant_id)
+              BotArmyJobApplications.Handlers.RecommendationHandler.score_listing_async(
+                listing,
+                tenant_id
+              )
+
               {:ok, {:created, listing}}
 
             {:error, reason} ->
@@ -73,6 +80,7 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
       "jd_tags" => payload["jd_tags"],
       "salary_range" => payload["salary_range"],
       "coverage_score" => payload["coverage_score"],
+      "sieve_score" => payload["sieve_score"],
       "status" => payload["status"] || "new",
       "discovered_at" => payload["discovered_at"] || now_iso,
       "scored_at" => payload["scored_at"],
@@ -98,7 +106,11 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
   end
 
   defp listing_store do
-    Application.get_env(:bot_army_job_applications, :listing_store, BotArmyJobApplications.ListingStore)
+    Application.get_env(
+      :bot_army_job_applications,
+      :listing_store,
+      BotArmyJobApplications.ListingStore
+    )
   end
 
   defp blank?(nil), do: true
