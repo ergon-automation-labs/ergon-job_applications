@@ -53,6 +53,7 @@ defmodule BotArmyJobApplications.Scoring.ResumeProfileTest do
     status = ResumeProfile.status(pid)
     assert status.state == :loaded
     assert status.paths == ["missing.md", "b.md"]
+    assert status.sources == ["b.md"]
   end
 
   test "no readable resume is an error the caller can store as NULL" do

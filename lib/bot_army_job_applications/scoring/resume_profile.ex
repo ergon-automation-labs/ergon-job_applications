@@ -72,7 +72,6 @@ defmodule BotArmyJobApplications.Scoring.ResumeProfile do
       paths: Keyword.get(opts, :paths, configured_paths()),
       reader: Keyword.get(opts, :reader, configured_reader()),
       profile: nil,
-      sources: [],
       error: nil,
       loaded_at: nil
     }
@@ -134,7 +133,9 @@ defmodule BotArmyJobApplications.Scoring.ResumeProfile do
        skills: length((state.profile && state.profile.skills) || []),
        families: (state.profile && state.profile.families) || [],
        seniority: state.profile && state.profile.seniority,
-       sources: state.sources,
+       # Which resumes actually parsed. Empty is a real state: nothing was
+       # readable, and a caller must be able to tell that from "no data yet".
+       sources: (state.profile && state.profile.sources) || [],
        loaded_at: state.loaded_at,
        error: state.error,
        paths: state.paths
