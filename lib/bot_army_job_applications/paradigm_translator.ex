@@ -16,7 +16,7 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
   @doc """
   Analyze a job listing and synthesize a strategic attack plan.
   """
-  def translate(listing, tenant_id) when is_map(listing) do
+  def translate(listing) when is_map(listing) do
     Logger.info("Translating listing #{listing["id"]} into Sovereign paradigm")
 
     prompt = build_translation_prompt(listing)
@@ -91,36 +91,67 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     case BotArmyLibraryRuntime.NATS.Publisher.request("llm.request.chat", payload,
            timeout_ms: @translation_timeout_ms
          ) do
-      {:ok, %{"ok" => true} = reply} ->
-        {:ok, parse_json_response(reply)}
-
-      {:ok, %{"ok" => false, "error" => error}} ->
-        {:error, error}
+      # The reply from llm.request.chat carries `content`, `model_used`, `tokens`
+      # and no `ok` key at all. This clause used to demand `%{"ok" => true}`, so a
+      # perfectly good 3.1 s answer crashed the task with a CaseClauseError and
+      # the translation was thrown away after the LLM had already written it.
+      {:ok, reply} when is_map(reply) ->
+        decode_reply(reply)
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp parse_json_response(reply) do
-    content = content_of(reply)
+  @doc """
+  Turn an `llm.request.chat` reply into a translation, or say why not.
 
-    case Jason.decode(content) do
-      {:ok, data} ->
-        data
+  Public and pure: the reply shapes are what break here, and the shapes are the
+  one thing a test can check without a broker.
 
-      {:error, _} ->
-        # Fallback: try to extract JSON from markdown
-        case Regex.run(~r/\{.*?\}/s, content) do
-          [json | _] ->
-            case Jason.decode(json) do
-              {:ok, data} -> data
-              _ -> %{"error" => "could not parse JSON response"}
-            end
+  A reply with no content, or content with no JSON in it, is an `:error`. It used
+  to be a *success* carrying `%{"error" => ...}`, which stored a translation that
+  said "could not parse JSON response" as if the strategist had written it.
+  """
+  def decode_reply(%{"ok" => false} = reply), do: {:error, reply["error"] || :unknown_error}
 
-          _ ->
-            %{"error" => "no JSON found in response"}
-        end
+  def decode_reply(reply) do
+    case content_of(reply) do
+      nil -> {:error, :empty_reply}
+      content when is_binary(content) -> decode_json(content)
+      _ -> {:error, :empty_reply}
+    end
+  end
+
+  @doc """
+  Decode the JSON the model wrote, fenced or not.
+  """
+  def decode_json(content) when is_binary(content) do
+    trimmed = String.trim(content)
+
+    case Jason.decode(trimmed) do
+      {:ok, _} = ok -> ok
+      {:error, _} -> decode_outermost_object(trimmed)
+    end
+  end
+
+  defp decode_outermost_object(text) do
+    first =
+      case :binary.match(text, "{") do
+        {pos, _len} -> pos
+        :nomatch -> nil
+      end
+
+    last =
+      case :binary.matches(text, "}") do
+        [] -> nil
+        matches -> matches |> List.last() |> elem(0)
+      end
+
+    if is_integer(first) and is_integer(last) and last > first do
+      text |> String.slice(first..last) |> Jason.decode()
+    else
+      {:error, :unparseable_reply}
     end
   end
 

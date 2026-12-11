@@ -275,7 +275,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       )
 
       Task.start(fn ->
-        case BotArmyJobApplications.ParadigmTranslator.translate(listing, tenant_id) do
+        case BotArmyJobApplications.ParadigmTranslator.translate(listing) do
           {:ok, translation} ->
             handle_translation_success(listing, translation, tenant_id)
 

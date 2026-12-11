@@ -51,6 +51,67 @@ defmodule BotArmyJobApplications.RadarContractTest do
     end
   end
 
+  describe "decode_reply/1 — the shape llm.request.chat actually sends" do
+    @translation %{
+      "detected_pain" => ["Manual deployments"],
+      "mapped_patterns" => ["Blackboard-based shared memory"],
+      "paradigm_match" => "The role is a Sovereign Architect in disguise.",
+      "attack_plan" => %{"hook" => "h", "solution" => "s", "decree" => "d"}
+    }
+
+    # Captured from the running bot on 2026-12-11: no `ok` key, and the whole
+    # translation inside `content` as a JSON string.
+    defp live_reply(content) do
+      %{
+        "cache_hit" => false,
+        "content" => content,
+        "execution" => "local",
+        "lane" => "interactive",
+        "latency_ms" => 3125,
+        "model_used" => "sorc/qwen3.5-uncensored:2b",
+        "provider" => "local_ollama",
+        "request_id" => "b5108cc8",
+        "response_type" => "chat",
+        "tokens" => %{"input" => 431, "output" => 240}
+      }
+    end
+
+    test "a reply with no `ok` key is a translation, not a crash" do
+      reply = live_reply(Jason.encode!(@translation))
+      assert {:ok, decoded} = BotArmyJobApplications.ParadigmTranslator.decode_reply(reply)
+      assert decoded["paradigm_match"] == @translation["paradigm_match"]
+    end
+
+    test "a fenced answer is still the answer" do
+      fenced = "Here is the plan:\n```json\n" <> Jason.encode!(@translation) <> "\n```"
+
+      assert {:ok, decoded} =
+               BotArmyJobApplications.ParadigmTranslator.decode_reply(live_reply(fenced))
+
+      assert decoded["attack_plan"]["decree"] == "d"
+    end
+
+    test "an explicit error from the door stays an error" do
+      assert {:error, "circuit_open"} =
+               BotArmyJobApplications.ParadigmTranslator.decode_reply(%{
+                 "ok" => false,
+                 "error" => "circuit_open"
+               })
+    end
+
+    test "content with no JSON is an error, not a translation that says error" do
+      assert {:error, :unparseable_reply} =
+               BotArmyJobApplications.ParadigmTranslator.decode_reply(
+                 live_reply("I cannot help.")
+               )
+    end
+
+    test "an empty reply is an error" do
+      assert {:error, :empty_reply} =
+               BotArmyJobApplications.ParadigmTranslator.decode_reply(%{"latency_ms" => 5})
+    end
+  end
+
   describe "registry and subscriptions" do
     test "every advertised subject is actually subscribed to" do
       subscribed = Consumer.subscriptions_list()
