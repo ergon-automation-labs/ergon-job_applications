@@ -112,6 +112,40 @@ defmodule BotArmyJobApplications.RadarContractTest do
     end
   end
 
+  describe "sovereign_signal_event/3 — the GTD door's shape" do
+    @listing %{
+      "id" => "83a5afaa-a7c8-4df8-80dd-50f47cf992fb",
+      "company" => "Acme",
+      "role_title" => "Platform Engineer"
+    }
+
+    @translation %{
+      "paradigm_match" => "A Sovereign Architect in disguise",
+      "detected_pain" => ["Manual deploys"],
+      "attack_plan" => %{"hook" => "h", "solution" => "s", "decree" => "d"}
+    }
+
+    defp signal, do: RecommendationHandler.sovereign_signal_event(@listing, @translation, "t1")
+
+    test "carries raw_text, which is the field gtd.inbox.add requires" do
+      payload = signal()["payload"]
+      assert is_binary(payload["raw_text"])
+      assert payload["raw_text"] =~ "Acme"
+      refute Map.has_key?(payload, "item")
+    end
+
+    test "triggered_by is a member of the envelope enum" do
+      assert signal()["triggered_by"] == "job_bot"
+    end
+
+    test "names the domain and keeps the plan for the reader" do
+      payload = signal()["payload"]
+      assert payload["source"] == "sovereign_signal"
+      assert payload["source_metadata"]["listing_id"] == @listing["id"]
+      assert payload["source_metadata"]["attack_plan"]["decree"] == "d"
+    end
+  end
+
   describe "registry and subscriptions" do
     test "every advertised subject is actually subscribed to" do
       subscribed = Consumer.subscriptions_list()

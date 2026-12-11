@@ -314,23 +314,41 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   end
 
   defp publish_sovereign_signal(listing, translation, tenant_id) do
+    listing |> sovereign_signal_event(translation, tenant_id) |> Publisher.publish()
+  end
+
+  @doc """
+  Build the `gtd.inbox.add` event for a translation.
+
+  Public so the payload can be asserted without a broker, because the shape is
+  the part that was wrong:
+
+  - `gtd.inbox.add` requires **`raw_text`** (`BotArmyGtd.Handlers.InboxHandler`
+    rejects a payload without it as `{:missing_field, "raw_text"}`). This sent
+    `"item"`, so every sovereign signal was dropped at the GTD door with a
+    warning and no inbox row.
+  - `triggered_by` must be one of the `triggered_by.json` enum values;
+    `"job_bot"` is the one naming this bot. `"job_applications.paradigm_translator"`
+    was a description, not an enum member.
+  """
+  def sovereign_signal_event(listing, translation, tenant_id) do
     company = listing["company"]
     role = listing["role_title"]
 
     message = "🎯 Sovereign Signal: #{company} — #{role}. Match: #{translation["paradigm_match"]}"
 
-    event = %{
+    %{
       "event" => "gtd.inbox.add",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
       "source_node" => node() |> Atom.to_string(),
-      "triggered_by" => "job_applications.paradigm_translator",
+      "triggered_by" => "job_bot",
       "schema_version" => "1.0",
       "tenant_id" => tenant_id,
       "payload" => %{
-        "item" => message,
-        "source_domain" => "sovereign_signal",
+        "raw_text" => message,
+        "source" => "sovereign_signal",
         "source_metadata" => %{
           "listing_id" => listing["id"],
           "attack_plan" => translation["attack_plan"],
@@ -338,8 +356,6 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
         }
       }
     }
-
-    Publisher.publish(event)
   end
 
   def score_listing_async(_), do: :ok
