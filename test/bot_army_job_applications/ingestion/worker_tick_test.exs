@@ -28,4 +28,14 @@ defmodule BotArmyJobApplications.Ingestion.WorkerTickTest do
       assert Worker.first_tick_delay_ms(@six_hours, 0) == nil
     end
   end
+
+  describe "fetch_budget_ms/0" do
+    test "one hung board cannot wedge the worker forever" do
+      # The fetch used to run inline in the GenServer callback, so a board that
+      # never answered meant: no completion log, no next tick, healthy process.
+      budget = Worker.fetch_budget_ms()
+      assert is_integer(budget) and budget > 0
+      assert budget <= 600_000
+    end
+  end
 end

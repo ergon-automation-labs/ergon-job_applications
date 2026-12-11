@@ -18,6 +18,13 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
   # Fetch once, shortly after boot, then on the interval.
   @boot_delay_ms 30_000
 
+  # `run_fetch_all/1` ran inline in the GenServer callback: twelve HTTP fetches,
+  # each with its own `receive_timeout`, and one board that never answers holds
+  # the process forever — no completion log, no further ticks, and health stays
+  # green because the process is idle, not busy. Measured on mini 2026-12-11:
+  # 2498 listings landed and `Ingestion fetch done` never printed.
+  @fetch_budget_ms 300_000
+
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
@@ -67,21 +74,53 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
     end
   end
 
+  @doc "How long one whole fetch run may take before it is killed."
+  def fetch_budget_ms, do: @fetch_budget_ms
+
   @impl true
   def handle_cast(:fetch, state) do
-    _ = run_fetch_all(state.boards)
+    fetch_with_budget(state.boards)
     {:noreply, state}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    _ = run_fetch_all(state.boards)
+    fetch_with_budget(state.boards)
 
     if state.interval_ms > 0 do
       Process.send_after(self(), :tick, state.interval_ms)
     end
 
     {:noreply, state}
+  end
+
+  defp fetch_with_budget([]) do
+    Logger.info("Ingestion fetch skipped: no boards configured")
+    []
+  end
+
+  defp fetch_with_budget(boards) do
+    task = Task.async(fn -> run_fetch_all(boards) end)
+
+    case Task.yield(task, @fetch_budget_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, results} ->
+        results
+
+      {:exit, reason} ->
+        Logger.warning(
+          "Ingestion fetch crashed after #{length(boards)} board(s): #{inspect(reason)}"
+        )
+
+        []
+
+      nil ->
+        Logger.warning(
+          "Ingestion fetch exceeded #{div(@fetch_budget_ms, 1000)}s and was killed " <>
+            "(#{length(boards)} board(s) attempted); the worker stays responsive and retries on the next tick"
+        )
+
+        []
+    end
   end
 
   defp run_fetch_all(boards) do
@@ -109,6 +148,7 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
          ) do
       {:ok, listings} ->
         Enum.each(listings, &BotArmyJobApplications.NATS.Publisher.publish_listing_ingest/1)
+        Logger.info("Greenhouse board #{token}: #{length(listings)} listing(s)")
         listings
 
       {:error, reason} ->
@@ -123,6 +163,7 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
     case BotArmyJobApplications.Ingestion.LeverFetcher.fetch_jobs(site, company_name: company) do
       {:ok, listings} ->
         Enum.each(listings, &BotArmyJobApplications.NATS.Publisher.publish_listing_ingest/1)
+        Logger.info("Lever board #{site}: #{length(listings)} listing(s)")
         listings
 
       {:error, reason} ->
