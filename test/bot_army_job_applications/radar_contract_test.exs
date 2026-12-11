@@ -235,4 +235,22 @@ defmodule BotArmyJobApplications.RadarContractTest do
                Mix.Project.config()[:version]
     end
   end
+
+  describe "the boards pillar the salt state reads" do
+    test "is nested where the state looks for it" do
+      # `salt['pillar.get']('job_applications:ingestion_boards', [])` is a
+      # top-level key. The generator emitted `bot_army: job_applications:` into
+      # `salt/pillar/`, which is not a pillar root, so boards never reached a
+      # bot on mini.
+      yaml =
+        Mix.Tasks.JobApplications.SyncBoardsToSalt.generate_yaml_pillar([
+          {"Anthropic", "anthropic", "greenhouse"}
+        ])
+
+      assert String.contains?(yaml, "\njob_applications:\n")
+      refute String.contains?(yaml, "bot_army:")
+      assert String.contains?(yaml, "ingestion_boards:")
+      assert String.contains?(yaml, "board_token: anthropic")
+    end
+  end
 end
