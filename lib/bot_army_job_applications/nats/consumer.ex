@@ -29,6 +29,8 @@ defmodule BotArmyJobApplications.NATS.Consumer do
   use GenServer
   require Logger
 
+  alias BotArmyJobApplications.Handlers.RecommendationHandler
+
   @reconnect_delay_ms 5000
   @version Mix.Project.config()[:version]
   @registry_heartbeat_ms 20_000
@@ -49,6 +51,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     %{subject: "job.application.list", type: :request_reply, description: "List applications"},
     %{subject: "job.listings.list", type: :request_reply, description: "List listings"},
     %{subject: "job.listing.get", type: :request_reply, description: "Get listing"},
+    %{
+      subject: "job.listing.synthesize",
+      type: :request_reply,
+      description: "Translate a listing into a Sovereign attack plan now"
+    },
     %{
       subject: "job.listings.recommend",
       type: :request_reply,
@@ -418,6 +425,71 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     end
 
     {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:msg, %{topic: "job.listing.synthesize", reply_to: reply_to, body: body} = _msg},
+        state
+      )
+      when is_binary(reply_to) and reply_to != "" do
+    # Request/reply: run the Sovereign translation for one listing now.
+    #
+    # Replies immediately with `status: "started"` and does the LLM call in a
+    # task, because the prompt takes ~3-60 s on the local provider and a caller
+    # holding a 10 s request budget would always time out. The result arrives on
+    # `events.job.listing.synthesized` and is readable from `job.listing.get`.
+    response =
+      with {:ok, payload} <- decode_body(body),
+           {:ok, listing_id} when is_binary(listing_id) <- {:ok, payload["listing_id"]},
+           {:ok, listing} <- listing_store().get(tenant_id(), listing_id) do
+        case RecommendationHandler.synthesis_plan(listing, payload["force"] == true) do
+          {:already_synthesized, synthesized_at} ->
+            BotArmyLibraryRuntime.NATS.Reply.ok(%{
+              "listing_id" => listing_id,
+              "status" => "already_synthesized",
+              "synthesized_at" => synthesized_at,
+              "listing" => listing
+            })
+
+          :start ->
+            tenant_id = tenant_id()
+
+            Task.start(fn ->
+              case RecommendationHandler.synthesize_listing(listing, tenant_id) do
+                {:ok, _translation} -> :ok
+                {:error, _reason} -> :ok
+              end
+            end)
+
+            BotArmyLibraryRuntime.NATS.Reply.ok(%{
+              "listing_id" => listing_id,
+              "status" => "started"
+            })
+        end
+      else
+        {:error, :not_found} ->
+          BotArmyLibraryRuntime.NATS.Reply.error("listing_not_found", :not_found)
+
+        _ ->
+          BotArmyLibraryRuntime.NATS.Reply.error(
+            "job.listing.synthesize expects {\"listing_id\": \"<uuid>\"}",
+            :missing_listing_id
+          )
+      end
+
+    if state.conn do
+      Gnat.pub(state.conn, reply_to, response)
+    end
+
+    {:noreply, state}
+  end
+
+  defp decode_body(body) do
+    case Jason.decode(body) do
+      {:ok, %{}} = ok -> ok
+      _ -> {:error, :invalid_body}
+    end
   end
 
   @impl true

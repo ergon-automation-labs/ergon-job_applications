@@ -171,7 +171,11 @@ defmodule BotArmyJobApplications.NATS.Publisher do
     end
   end
 
-  defp derive_subject(event_type) when is_binary(event_type) do
+  @doc """
+  The NATS subject an event lands on. Public because a reader's subscription and
+  a writer's event name are the same contract seen from both ends.
+  """
+  def derive_subject(event_type) when is_binary(event_type) do
     case event_type do
       "job.application.created" -> "events.job.application.created"
       "job.application.state.updated" -> "events.job.application.state.updated"
@@ -186,6 +190,7 @@ defmodule BotArmyJobApplications.NATS.Publisher do
       "job.listings.ingest" -> "job.listings.ingest"
       "job.listings.new" -> "events.job.listings.new"
       "job.listing.recommendation_scored" -> "events.job.listing.recommendation_scored"
+      "job.listing.synthesized" -> "events.job.listing.synthesized"
       "job.resume.created" -> "events.job.resume.created"
       "job.resume.parse.failed" -> "events.job.resume.parse.failed"
       "job.error" -> "events.job.error"
@@ -195,7 +200,7 @@ defmodule BotArmyJobApplications.NATS.Publisher do
     end
   end
 
-  defp derive_subject(_) do
+  def derive_subject(_) do
     "events.job.unknown"
   end
 

@@ -11,6 +11,7 @@ defmodule BotArmyJobApplications.RadarContractTest do
 
   alias BotArmyJobApplications.Handlers.RecommendationHandler
   alias BotArmyJobApplications.NATS.Consumer
+  alias BotArmyJobApplications.NATS.Publisher
 
   describe "high_signal?/1" do
     test "a listing whose pain markers clear the threshold is high signal" do
@@ -109,6 +110,52 @@ defmodule BotArmyJobApplications.RadarContractTest do
     test "an empty reply is an error" do
       assert {:error, :empty_reply} =
                BotArmyJobApplications.ParadigmTranslator.decode_reply(%{"latency_ms" => 5})
+    end
+  end
+
+  describe "synthesis_plan/2 — what a Synthesize click does" do
+    @unsynthesized %{"id" => "l1", "paradigm_translation" => nil, "synthesized_at" => nil}
+    @synthesized %{
+      "id" => "l2",
+      "paradigm_translation" => %{"paradigm_match" => "x"},
+      "synthesized_at" => "2026-12-11T21:17:18"
+    }
+
+    test "an existing answer is kept, because re-running costs 3-60 s" do
+      assert {:already_synthesized, "2026-12-11T21:17:18"} =
+               RecommendationHandler.synthesis_plan(@synthesized, false)
+    end
+
+    test "force: true re-runs even when an answer exists" do
+      assert :start = RecommendationHandler.synthesis_plan(@synthesized, true)
+    end
+
+    test "an empty translation map is not an answer" do
+      listing = %{"paradigm_translation" => %{}, "synthesized_at" => nil}
+      assert :start = RecommendationHandler.synthesis_plan(listing, false)
+    end
+
+    test "a listing with no translation starts" do
+      assert :start = RecommendationHandler.synthesis_plan(@unsynthesized, false)
+    end
+  end
+
+  describe "translation_event/3 — the completion reader's shape" do
+    test "carries the listing id, the score and the plan on the documented subject" do
+      event =
+        RecommendationHandler.translation_event(
+          %{"id" => "l1", "company" => "Acme", "role_title" => "PE", "sieve_score" => 9},
+          %{"paradigm_match" => "y"},
+          "t1"
+        )
+
+      assert event["event"] == "job.listing.synthesized"
+      assert event["payload"]["listing_id"] == "l1"
+      assert event["payload"]["sieve_score"] == 9
+      assert event["payload"]["paradigm_translation"]["paradigm_match"] == "y"
+
+      assert Publisher.derive_subject("job.listing.synthesized") ==
+               "events.job.listing.synthesized"
     end
   end
 

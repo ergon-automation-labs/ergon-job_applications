@@ -293,24 +293,92 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   def translate_if_high_signal(_listing, _tenant_id), do: :ok
 
   defp handle_translation_success(listing, translation, tenant_id) do
+    with {:ok, _stored} <- persist_translation(listing, translation, tenant_id) do
+      # Push high-fidelity signal to GTD. Only the ingest path does this: the
+      # signal means "this listing is worth looking at", not "a plan exists", so
+      # pressing Synthesize again must not post another inbox item.
+      publish_sovereign_signal(listing, translation, tenant_id)
+    end
+  end
+
+  @doc """
+  Persist a translation and announce it on `events.job.listing.synthesized`.
+
+  `synthesized_at` is stamped here so the column has a writer: a "when was this
+  synthesized" field with no writer is a null that looks like "not ready yet"
+  forever.
+  """
+  def persist_translation(listing, translation, tenant_id) do
     listing_id = listing["id"]
 
-    # Store translation in listing metadata. `synthesized_at` is stamped here so
-    # the column has a writer: a "when was this synthesized" field with no
-    # writer is a null that looks like "not ready yet" forever.
     case listing_store().update(tenant_id, listing_id, %{
            "paradigm_translation" => translation,
            "synthesized_at" => DateTime.utc_now() |> DateTime.to_naive()
          }) do
-      {:ok, _} ->
+      {:ok, stored} ->
         Logger.info("Stored paradigm translation for listing #{listing_id}")
-
-        # Push high-fidelity signal to GTD
-        publish_sovereign_signal(listing, translation, tenant_id)
+        Publisher.publish(translation_event(listing, translation, tenant_id))
+        {:ok, stored}
 
       {:error, reason} ->
         Logger.error("Failed to store translation for listing #{listing_id}: #{inspect(reason)}")
+        {:error, reason}
     end
+  end
+
+  @doc """
+  Run the translator now, for the `job.listing.synthesize` door.
+
+  Answers `{:ok, translation}` or `{:error, reason}`; does not publish a GTD
+  signal (see `handle_translation_success/3`).
+  """
+  def synthesize_listing(listing, tenant_id) do
+    case ParadigmTranslator.translate(listing) do
+      {:ok, translation} ->
+        with {:ok, _stored} <- persist_translation(listing, translation, tenant_id) do
+          {:ok, translation}
+        end
+
+      {:error, reason} ->
+        Logger.warning("Synthesis failed for listing #{listing["id"]}: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  What should a Synthesize click do? Public and pure so the answer is assertable
+  without a provider: re-running the model costs 3-60 s, so an existing answer is
+  kept unless the caller explicitly forces it.
+  """
+  def synthesis_plan(listing, force?) do
+    case {force?, listing["paradigm_translation"], listing["synthesized_at"]} do
+      {false, translation, synthesized_at} when is_map(translation) and translation != %{} ->
+        {:already_synthesized, synthesized_at}
+
+      _ ->
+        :start
+    end
+  end
+
+  @doc "The `events.job.listing.synthesized` event, public so its shape is assertable."
+  def translation_event(listing, translation, tenant_id) do
+    %{
+      "event" => "job.listing.synthesized",
+      "event_id" => UUID.uuid4() |> to_string(),
+      "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "source" => "bot_army_job_applications",
+      "source_node" => node() |> Atom.to_string(),
+      "triggered_by" => "job_bot",
+      "schema_version" => "1.0",
+      "tenant_id" => tenant_id,
+      "payload" => %{
+        "listing_id" => listing["id"],
+        "company" => listing["company"],
+        "role_title" => listing["role_title"],
+        "sieve_score" => listing["sieve_score"],
+        "paradigm_translation" => translation
+      }
+    }
   end
 
   defp publish_sovereign_signal(listing, translation, tenant_id) do
