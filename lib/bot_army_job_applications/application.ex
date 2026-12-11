@@ -21,6 +21,7 @@ defmodule BotArmyJobApplications.Application do
       |> maybe_add_repo()
       |> maybe_add_registry()
       |> maybe_add_stores()
+      |> maybe_add_resume_profile()
       |> maybe_add_supervisor()
       |> maybe_add_ingestion_worker()
       |> maybe_add_digest_scheduler()
@@ -59,6 +60,14 @@ defmodule BotArmyJobApplications.Application do
           {BotArmyJobApplications.ListingStore, []},
           {BotArmyJobApplications.ApplicationStore, []}
         ]
+    end
+  end
+
+  defp maybe_add_resume_profile(children) do
+    if @env == :test do
+      children
+    else
+      children ++ [{BotArmyJobApplications.Scoring.ResumeProfile, []}]
     end
   end
 

@@ -38,6 +38,13 @@ defmodule BotArmyJobApplications.Schemas.Listing do
     field(:paradigm_translation, :map)
     field(:synthesized_at, :naive_datetime)
 
+    # The radar's own ranking: how well the listing matches the resumes in
+    # PARA (`BotArmyJobApplications.Scoring.Fit`). `fit_score` is nil when no
+    # resume was readable — unmeasured, not zero — and `fit_reasons` says which
+    # parts of the resume matched, so a number on a screen can be argued with.
+    field(:fit_score, :integer)
+    field(:fit_reasons, {:array, :string}, default: [])
+
     field(:tenant_id, :binary_id)
     field(:user_id, :binary_id)
     timestamps()
@@ -73,7 +80,9 @@ defmodule BotArmyJobApplications.Schemas.Listing do
       :gtd_pushed,
       :sieve_score,
       :paradigm_translation,
-      :synthesized_at
+      :synthesized_at,
+      :fit_score,
+      :fit_reasons
     ])
     |> validate_required([:company, :role_title, :tenant_id])
   end

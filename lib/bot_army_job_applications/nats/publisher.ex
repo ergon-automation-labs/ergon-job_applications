@@ -191,6 +191,7 @@ defmodule BotArmyJobApplications.NATS.Publisher do
       "job.listings.new" -> "events.job.listings.new"
       "job.listing.recommendation_scored" -> "events.job.listing.recommendation_scored"
       "job.listing.synthesized" -> "events.job.listing.synthesized"
+      "job.listings.rescored" -> "events.job.listings.rescored"
       "job.resume.created" -> "events.job.resume.created"
       "job.resume.parse.failed" -> "events.job.resume.parse.failed"
       "job.error" -> "events.job.error"

@@ -58,3 +58,24 @@ ingestion_boards =
   end
 
 config :bot_army_job_applications, :ingestion_boards, ingestion_boards
+
+# Which PARA resumes the radar scores against.
+# Source: RESUME_PARA_PATHS env var (set by Salt), a JSON array of PARA-relative
+# paths. The bot reads them through `para.fs.read` — the vault is on air, not on
+# this node's disk — and caches the parsed profile. Empty/absent falls back to
+# the default list in `Scoring.ResumeProfile`.
+resume_para_paths =
+  case BotArmyLibraryRuntime.ConfigLoader.get("RESUME_PARA_PATHS") do
+    nil ->
+      nil
+
+    json_str ->
+      case Jason.decode(json_str) do
+        {:ok, paths} when is_list(paths) -> Enum.filter(paths, &is_binary/1)
+        _ -> nil
+      end
+  end
+
+if is_list(resume_para_paths) and resume_para_paths != [] do
+  config :bot_army_job_applications, :resume_para_paths, resume_para_paths
+end

@@ -42,7 +42,10 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
           {:ok, :duplicate}
 
         {:error, :not_found} ->
-          attrs = build_listing_attrs(payload, dedup_hash, tenant_id, user_id)
+          attrs =
+            payload
+            |> build_listing_attrs(dedup_hash, tenant_id, user_id)
+            |> with_fit()
 
           case store.create(attrs) do
             {:ok, listing} ->
@@ -86,6 +89,21 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
       "scored_at" => payload["scored_at"],
       "dedup_hash" => dedup_hash
     }
+  end
+
+  # The radar's own ranking, computed as the listing lands so the feed has an
+  # order the moment it is read. `nil` when no resume profile is loadable: an
+  # unmeasured listing is not a zero-fit listing, and the difference is what
+  # lets the UI say "not scored yet" instead of "you do not match".
+  defp with_fit(attrs) do
+    case BotArmyJobApplications.Scoring.score(attrs) do
+      {:ok, %{score: score, reasons: reasons}} ->
+        Map.merge(attrs, %{"fit_score" => score, "fit_reasons" => reasons})
+
+      {:error, reason} ->
+        Logger.warning("Listing stored unscored: no resume profile (#{inspect(reason)})")
+        attrs
+    end
   end
 
   defp publish_listing_new(listing, tenant_id, user_id) do

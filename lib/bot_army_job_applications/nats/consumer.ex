@@ -57,6 +57,16 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       description: "Translate a listing into a Sovereign attack plan now"
     },
     %{
+      subject: "job.listings.rescore",
+      type: :request_reply,
+      description: "Score listings against the PARA resumes (fit_score), oldest first"
+    },
+    %{
+      subject: "job.resume.profile",
+      type: :request_reply,
+      description: "Report the loaded resume profile (skills, families, sources, errors)"
+    },
+    %{
       subject: "job.listings.recommend",
       type: :request_reply,
       description: "Get recommendations"
@@ -326,9 +336,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
         state
       )
       when is_binary(reply_to) and reply_to != "" do
-    # Request/reply: return paginated list of listings (offset/limit support)
-    # Supports sort_by parameter: "date" (newest first), "company" (alphabetical), "score" (recommendation)
-    {offset, sort_by} =
+    # Request/reply: one page of the radar feed. `sort_by` (date|company|score)
+    # and `min_score` are applied by `Feed`, which orders by whichever number the
+    # listing actually has — fit_score for board listings, which is the only one
+    # they ever carry.
+    {offset, limit, sort_by, min_score} =
       case Jason.decode(body) do
         {:ok, payload} when is_map(payload) ->
           off =
@@ -337,45 +349,44 @@ defmodule BotArmyJobApplications.NATS.Consumer do
               _ -> 0
             end
 
+          take =
+            case payload["limit"] do
+              n when is_integer(n) and n > 0 ->
+                min(n, BotArmyJobApplications.Feed.max_limit())
+
+              _ ->
+                BotArmyJobApplications.Feed.max_limit()
+            end
+
           sort =
             case payload["sort_by"] do
               s when is_binary(s) -> s
               _ -> "date"
             end
 
-          {off, sort}
+          floor =
+            case payload["min_score"] do
+              n when is_number(n) -> n
+              _ -> nil
+            end
+
+          {off, take, sort, floor}
 
         _ ->
-          {0, "date"}
+          {0, BotArmyJobApplications.Feed.max_limit(), "date", nil}
       end
 
     response =
       case listing_store().list(tenant_id()) do
         {:ok, listings} ->
-          # Sort listings based on requested sort_by parameter
-          sorted =
-            case sort_by do
-              "date" ->
-                # Newest first (inserted_at descending)
-                Enum.sort_by(listings, &(&1["inserted_at"] || ""), :desc)
+          ordered =
+            listings
+            |> BotArmyJobApplications.Feed.filter(min_score)
+            |> BotArmyJobApplications.Feed.order(sort_by)
 
-              "company" ->
-                # Alphabetical by company name
-                Enum.sort_by(listings, &(&1["company"] || ""))
+          total = length(ordered)
+          paginated = ordered |> Enum.drop(offset) |> Enum.take(limit)
 
-              "score" ->
-                # Recommendation score descending (highest first)
-                Enum.sort_by(listings, &(-(&1["recommendation_score"] || 0)), :asc)
-
-              _ ->
-                # Default to date (newest first)
-                Enum.sort_by(listings, &(&1["inserted_at"] || ""), :desc)
-            end
-
-          total = length(sorted)
-          limit = 100
-          # Apply offset and limit
-          paginated = sorted |> Enum.drop(offset) |> Enum.take(limit)
           # Remove jd_text from each listing to reduce payload size
           stripped = Enum.map(paginated, fn listing -> Map.delete(listing, "jd_text") end)
 
@@ -395,6 +406,57 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       Gnat.pub(state.conn, reply_to, response)
     end
 
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:msg, %{topic: "job.listings.rescore", reply_to: reply_to, body: body} = _msg},
+        state
+      )
+      when is_binary(reply_to) and reply_to != "" do
+    {limit, force} = rescore_options(body)
+
+    response =
+      case BotArmyJobApplications.Scoring.profile() do
+        {:ok, profile} ->
+          Logger.info(
+            "Listing rescore started: #{length(profile.skills)} skills, " <>
+              "sources #{Enum.join(profile.sources, ", ")}"
+          )
+
+          Task.start(fn -> rescore_until_done(profile, limit, force) end)
+
+          BotArmyLibraryRuntime.NATS.Reply.ok(%{
+            "status" => "started",
+            "skills" => length(profile.skills),
+            "families" => profile.families,
+            "sources" => profile.sources,
+            "threshold" => BotArmyJobApplications.Scoring.threshold()
+          })
+
+        {:error, reason} ->
+          BotArmyLibraryRuntime.NATS.Reply.error(
+            "no_resume_profile: #{inspect(reason)}",
+            :no_resume_profile
+          )
+      end
+
+    if state.conn, do: Gnat.pub(state.conn, reply_to, response)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:msg, %{topic: "job.resume.profile", reply_to: reply_to} = _msg},
+        state
+      )
+      when is_binary(reply_to) and reply_to != "" do
+    response =
+      BotArmyJobApplications.Scoring.ResumeProfile.status()
+      |> BotArmyLibraryRuntime.NATS.Reply.ok()
+
+    if state.conn, do: Gnat.pub(state.conn, reply_to, response)
     {:noreply, state}
   end
 
@@ -473,7 +535,7 @@ defmodule BotArmyJobApplications.NATS.Consumer do
 
         _ ->
           BotArmyLibraryRuntime.NATS.Reply.error(
-            "job.listing.synthesize expects {\"listing_id\": \"<uuid>\"}",
+            ~s|job.listing.synthesize expects {"listing_id": "<uuid>"}|,
             :missing_listing_id
           )
       end
@@ -857,6 +919,62 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       :listing_store,
       BotArmyJobApplications.ListingStore
     )
+  end
+
+  defp rescore_options(body) do
+    case Jason.decode(body) do
+      {:ok, payload} when is_map(payload) ->
+        limit =
+          case payload["limit"] do
+            n when is_integer(n) and n > 0 -> min(n, 1_000)
+            _ -> 200
+          end
+
+        {limit, payload["force"] == true}
+
+      _ ->
+        {200, false}
+    end
+  end
+
+  # Paged so the store is never blocked for the length of a 2500-row backfill,
+  # and `force` applies to the first page only: after a forced pass every row
+  # has a score, and continuing to force would loop forever re-scoring the
+  # first page.
+  defp rescore_until_done(profile, limit, force) do
+    case listing_store().rescore_chunk(profile, limit, force) do
+      {:ok, %{scored: scored, remaining: remaining}} ->
+        Logger.info("Listing rescore: #{scored} scored this page, #{remaining} left")
+
+        if remaining > 0 and scored > 0 do
+          rescore_until_done(profile, limit, false)
+        else
+          publish_rescored(scored, remaining)
+        end
+
+      other ->
+        Logger.error("Listing rescore stopped: #{inspect(other)}")
+    end
+  end
+
+  defp publish_rescored(_scored, 0) do
+    BotArmyJobApplications.NATS.Publisher.publish(%{
+      "event" => "job.listings.rescored",
+      "event_id" => UUID.uuid4() |> to_string(),
+      "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "source" => "bot_army_job_applications",
+      "source_node" => node() |> Atom.to_string(),
+      "triggered_by" => "job_bot",
+      "schema_version" => "1.0",
+      "payload" => %{
+        "status" => "complete",
+        "threshold" => BotArmyJobApplications.Scoring.threshold()
+      }
+    })
+  end
+
+  defp publish_rescored(scored, remaining) do
+    Logger.warning("Listing rescore stalled: #{scored} scored, #{remaining} still unscored")
   end
 
   defp resume_store do

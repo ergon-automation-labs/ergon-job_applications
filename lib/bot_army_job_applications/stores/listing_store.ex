@@ -9,6 +9,8 @@ defmodule BotArmyJobApplications.ListingStore do
   use GenServer
   require Logger
 
+  import Ecto.Query, only: [from: 2, limit: 2, order_by: 2]
+
   @server __MODULE__
 
   # One list, four uses. Before this, a field had to be added in four places
@@ -39,7 +41,9 @@ defmodule BotArmyJobApplications.ListingStore do
     :gtd_pushed,
     :sieve_score,
     :paradigm_translation,
-    :synthesized_at
+    :synthesized_at,
+    :fit_score,
+    :fit_reasons
   ]
 
   # An update may rewrite what a listing says, never who owns it: a payload
@@ -82,6 +86,9 @@ defmodule BotArmyJobApplications.ListingStore do
   defp format_field(:user_id, value), do: to_string(value)
   defp format_field(:synthesized_at, nil), do: nil
   defp format_field(:synthesized_at, value), do: iso(value)
+  # A NULL `fit_reasons` is "never scored", and the wire shape should say that
+  # with an empty list rather than a null the UI has to special-case.
+  defp format_field(:fit_reasons, nil), do: []
   defp format_field(:discovered_at, nil), do: nil
   defp format_field(:discovered_at, value), do: iso(value)
   defp format_field(:scored_at, nil), do: nil
@@ -119,6 +126,21 @@ defmodule BotArmyJobApplications.ListingStore do
 
   def clear do
     GenServer.call(@server, :clear)
+  end
+
+  @doc """
+  Score one page of listings against the resume profile.
+
+  This lives in the store because the store owns the cache. A rescore that
+  wrote through `Repo` directly would leave `job.listings.list` serving the old
+  numbers until the next restart — the same shape as the bug where
+  `paradigm_translation` was written and then read back without it.
+
+  Returns `%{scored: n, remaining: m}` so a caller can page until `remaining`
+  is zero without loading 2500 rows into one reply.
+  """
+  def rescore_chunk(profile, limit \\ 200, force \\ false) do
+    GenServer.call(@server, {:rescore_chunk, profile, limit, force}, 120_000)
   end
 
   @impl true
@@ -259,6 +281,54 @@ defmodule BotArmyJobApplications.ListingStore do
       end
 
     {:reply, {:ok, filtered}, state}
+  end
+
+  @impl true
+  def handle_call({:rescore_chunk, profile, limit, force}, _from, state) do
+    query =
+      if force do
+        from(l in BotArmyJobApplications.Schemas.Listing, select: l)
+      else
+        from(l in BotArmyJobApplications.Schemas.Listing, where: is_nil(l.fit_score), select: l)
+      end
+
+    rows =
+      query
+      |> limit(^limit)
+      |> order_by(asc: :inserted_at)
+      |> BotArmyJobApplications.Repo.all()
+
+    {state, scored} =
+      Enum.reduce(rows, {state, 0}, fn row, {acc, count} ->
+        case BotArmyJobApplications.Scoring.Fit.score(to_map(row), profile) do
+          {:ok, %{score: score, reasons: reasons}} ->
+            case BotArmyJobApplications.Repo.update(
+                   BotArmyJobApplications.Schemas.Listing.changeset(row, %{
+                     "fit_score" => score,
+                     "fit_reasons" => reasons
+                   })
+                 ) do
+              {:ok, updated} ->
+                {Map.put(acc, to_string(updated.id), to_map(updated)), count + 1}
+
+              {:error, changeset} ->
+                Logger.error("Rescore failed for #{row.id}: #{inspect(changeset.errors)}")
+                {acc, count}
+            end
+
+          {:error, reason} ->
+            Logger.error("Rescore has no profile: #{inspect(reason)}")
+            {acc, count}
+        end
+      end)
+
+    remaining =
+      BotArmyJobApplications.Repo.aggregate(
+        from(l in BotArmyJobApplications.Schemas.Listing, where: is_nil(l.fit_score)),
+        :count
+      )
+
+    {:reply, {:ok, %{scored: scored, remaining: remaining}}, state}
   end
 
   @impl true
