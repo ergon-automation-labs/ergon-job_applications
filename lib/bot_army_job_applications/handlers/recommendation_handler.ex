@@ -20,6 +20,10 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
     NATS.Publisher
   }
 
+  # A listing whose pain markers clear this score is worth translating, whatever
+  # resume exists. Seven is the score the ingest path treats as high signal.
+  @sovereign_threshold 7
+
   @doc """
   Handle recommend request from TUI or scheduler.
 
@@ -201,15 +205,18 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
 
   Fired from IngestHandler after successful listing creation.
   Gets default resume and fires async LLM scoring request.
-  If the listing has a high sieve_score, it also triggers a Paradigm Translation.
+  The Sovereign Paradigm Translation is triggered separately, from the listing's
+  own `sieve_score` — see `translate_if_high_signal/2`.
   """
   def score_listing_async(listing, tenant_id) when is_map(listing) do
+    translate_if_high_signal(listing, tenant_id)
+
     case get_default_resume(tenant_id, nil) do
       {:ok, resume} ->
         listing_id = listing["id"]
         resume_id = resume["id"]
 
-        # 1. Standard LLM scoring
+        # Standard LLM scoring
         prompt = RecommendationScorer.build_llm_prompt(listing, resume)
 
         Logger.info("Firing async LLM recommendation request for listing #{listing_id}")
@@ -227,31 +234,63 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
           }
         )
 
-        # 2. Sovereign Paradigm Translation (for high-signal matches)
-        sieve_score = listing["sieve_score"]
-
-        if is_integer(sieve_score) and sieve_score >= 7 do
-          Logger.info(
-            "Listing #{listing_id} is high-signal (sieve_score: #{sieve_score}). Triggering Paradigm Translation."
-          )
-
-          Task.start(fn ->
-            case BotArmyJobApplications.ParadigmTranslator.translate(listing, tenant_id) do
-              {:ok, translation} ->
-                handle_translation_success(listing, translation, tenant_id)
-
-              {:error, reason} ->
-                Logger.error(
-                  "Paradigm translation failed for listing #{listing_id}: #{inspect(reason)}"
-                )
-            end
-          end)
-        end
-
       {:error, reason} ->
         Logger.warning("Could not auto-score listing: #{inspect(reason)}")
     end
   end
+
+  @doc """
+  Is this listing's pain-marker score high enough to be worth a translation?
+
+  Public and pure so the threshold can be asserted without a broker, an LLM or
+  a database. A string, a float or a missing score is not a high signal: only an
+  integer clears the bar, because a producer that sent `"8"` was not measuring
+  the same thing the translator ranks.
+  """
+  def high_signal?(listing) when is_map(listing) do
+    sieve_score = listing["sieve_score"]
+    is_integer(sieve_score) and sieve_score >= @sovereign_threshold
+  end
+
+  def high_signal?(_), do: false
+
+  @doc """
+  Trigger the Sovereign Paradigm Translation when the listing carries a high
+  pain-marker score.
+
+  This used to live inside the `{:ok, resume}` branch of `score_listing_async/2`,
+  which made the translation depend on a resume existing: a fresh install, or any
+  tenant whose resume was archived, scored nothing and therefore translated
+  nothing, even for a listing that named its own pain markers. Sieve score is a
+  property of the listing (see `signals/sovereign_signals.md`); the resume only
+  decides whether the *match* is worth a sentence.
+  """
+  def translate_if_high_signal(listing, tenant_id) when is_map(listing) do
+    if high_signal?(listing) do
+      listing_id = listing["id"]
+      sieve_score = listing["sieve_score"]
+
+      Logger.info(
+        "Listing #{listing_id} is high-signal (sieve_score: #{sieve_score}). Triggering Paradigm Translation."
+      )
+
+      Task.start(fn ->
+        case BotArmyJobApplications.ParadigmTranslator.translate(listing, tenant_id) do
+          {:ok, translation} ->
+            handle_translation_success(listing, translation, tenant_id)
+
+          {:error, reason} ->
+            Logger.error(
+              "Paradigm translation failed for listing #{listing_id}: #{inspect(reason)}"
+            )
+        end
+      end)
+    else
+      :ok
+    end
+  end
+
+  def translate_if_high_signal(_listing, _tenant_id), do: :ok
 
   defp handle_translation_success(listing, translation, tenant_id) do
     listing_id = listing["id"]

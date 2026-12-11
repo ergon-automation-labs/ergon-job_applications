@@ -166,6 +166,66 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     {:ok, state, {:continue, :connect}}
   end
 
+  # Subjects this bot subscribes to that are not in the registry list above:
+  # commands, email signals, LLM completions and the TUI snapshot request.
+  @extra_subscriptions [
+    "job.application.create",
+    "job.application.command.transition",
+    "job.application.command.rank",
+    "job.application.command.confirm_signal",
+    "job.application.command.dismiss_signal",
+    "job.application.artifact.request",
+    "job.application.artifact.update",
+    "job.application.interview_prep.request",
+    "job.digest.request",
+    "job.email.interview_request",
+    "job.email.phone_screen",
+    "job.email.offer",
+    "job.email.rejection",
+    "job.listings.ingest",
+    "job.listings.fetch.request",
+    "job.listings.recommend",
+    "job.resume.upload",
+    "job.resume.list",
+    "job.resume.get",
+    "job.resume.create",
+    "job.resume.update",
+    "job.resume.delete",
+    "job.resume.import",
+    "events.llm.completion.job_applications.cover_letter",
+    "events.llm.completion.job_applications.jd_analysis",
+    "events.llm.completion.job_applications.scoring",
+    "events.llm.completion.job_applications.resume_parse",
+    "events.llm.completion.job_applications.interview_prep",
+    "job.pipeline.query",
+    "job.application.get",
+    "job.application.list",
+    "job.listings.list",
+    "requests.job_applications.snapshot",
+    "commands.job_applications.create",
+    "commands.job_applications.update",
+    "commands.job_applications.update_status",
+    "commands.job_applications.add_note",
+    "commands.job_applications.delete"
+  ]
+
+  @doc """
+  Subjects the registry advertises for this bot.
+  """
+  def subjects, do: @subjects
+
+  @doc """
+  Every subject the consumer subscribes to: the registry list plus the extras.
+
+  Derived, because the two lists were hand-maintained and had already drifted:
+  `job.listing.get` was advertised to the registry with no subscription behind
+  it, so a health check that probed the door got "no responders" from a bot
+  that was up and answering its neighbours.
+  """
+  def subscriptions_list do
+    (Enum.map(@subjects, & &1.subject) ++ @extra_subscriptions) |> Enum.uniq()
+  end
+
   @impl true
   def handle_continue(:connect, state) do
     case GenServer.call(BotArmyLibraryRuntime.NATS.Connection, :get_connection, 5000) do
@@ -174,46 +234,7 @@ defmodule BotArmyJobApplications.NATS.Consumer do
         Logger.info("Connected to NATS, subscribing to job applications topics")
 
         subscriptions =
-          [
-            "job.application.create",
-            "job.application.command.transition",
-            "job.application.command.rank",
-            "job.application.command.confirm_signal",
-            "job.application.command.dismiss_signal",
-            "job.application.artifact.request",
-            "job.application.artifact.update",
-            "job.application.interview_prep.request",
-            "job.digest.request",
-            "job.email.interview_request",
-            "job.email.phone_screen",
-            "job.email.offer",
-            "job.email.rejection",
-            "job.listings.ingest",
-            "job.listings.fetch.request",
-            "job.listings.recommend",
-            "job.resume.upload",
-            "job.resume.list",
-            "job.resume.get",
-            "job.resume.create",
-            "job.resume.update",
-            "job.resume.delete",
-            "job.resume.import",
-            "events.llm.completion.job_applications.cover_letter",
-            "events.llm.completion.job_applications.jd_analysis",
-            "events.llm.completion.job_applications.scoring",
-            "events.llm.completion.job_applications.resume_parse",
-            "events.llm.completion.job_applications.interview_prep",
-            "job.pipeline.query",
-            "job.application.get",
-            "job.application.list",
-            "job.listings.list",
-            "requests.job_applications.snapshot",
-            "commands.job_applications.create",
-            "commands.job_applications.update",
-            "commands.job_applications.update_status",
-            "commands.job_applications.add_note",
-            "commands.job_applications.delete"
-          ]
+          subscriptions_list()
           |> Enum.map(fn subject ->
             case Gnat.sub(conn, self(), subject) do
               {:ok, sub} ->
