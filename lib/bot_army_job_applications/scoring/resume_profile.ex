@@ -27,11 +27,19 @@ defmodule BotArmyJobApplications.Scoring.ResumeProfile do
   @retry_ms 5 * 60 * 1000
   @call_timeout 5_000
 
-  # Only paths that exist in the vault. `abby_malson_agentic_ai_resume.md` was
-  # listed here and is not in `projects/Job_Search`, so every profile load logged
-  # a failed read for a file nobody had; a default list states what the vault
-  # holds. `RESUME_PARA_PATHS` overrides this without a release.
+  # Only paths that exist in the vault. `RESUME_PARA_PATHS` overrides this
+  # without a release.
+  #
+  # `abby_malson_agentic_ai_resume.md` was removed from this list on 2026-12-13
+  # because every load logged a failed read for it. The file was in the vault the
+  # whole time: two `para_bot` responders answer `para.fs.read`, air's reading
+  # /opt/bot_army/personal_os and mini's reading /opt/ergon/second_brain/ — a copy
+  # frozen on 2026-08-24 — and requests round-robin between them, so the read
+  # failed one turn in three. The pillar is corrected (pillar/mini.sls), so the
+  # best-matching resume is listed again. A failed read for a file the vault holds
+  # is evidence about the responder, not about the file.
   @default_paths [
+    "projects/Job_Search/abby_malson_agentic_ai_resume.md",
     "projects/Job_Search/abby_malson_resume.md",
     "projects/Job_Search/abby malson resume forward deployed.md"
   ]
