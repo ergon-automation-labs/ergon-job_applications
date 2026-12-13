@@ -129,6 +129,11 @@ defmodule BotArmyJobApplications.ResumeStore do
     # unhandled raise here takes the whole store down (it restarts, and the
     # caller's `GenServer.call` dies with `:exit` instead of getting an error).
     # One bad resume is not a reason to lose every loaded resume.
+    #
+    # The transaction's function returns the schema itself, not `{:ok, schema}`:
+    # `Repo.transaction/1` already wraps the result in `{:ok, _}`, so the extra
+    # tuple made the success branch hand `{:ok, %Resume{}}` to `schema_to_map/1`
+    # and the store crashed on the happy path instead of storing anything.
     result =
       try do
         Repo.transaction(fn ->
@@ -250,7 +255,7 @@ defmodule BotArmyJobApplications.ResumeStore do
 
                        create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id)
                        create_skills!(resume_id, parsed_data, tenant_id, user_id)
-                       {:ok, updated_db_resume}
+                       updated_db_resume
 
                      {:error, changeset} ->
                        Repo.rollback(changeset)
