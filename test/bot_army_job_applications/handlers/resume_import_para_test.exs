@@ -3,8 +3,9 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
   The vault import: the radar scores against resumes in PARA, so the application
   surface has to be able to show — and generate artifacts from — those same
   resumes. These tests pin the branch that reads the vault instead of the local
-  disk, and the two things that make it safe to press twice: it is idempotent on
-  `para_path`, and a vault that cannot be read is an error, not an empty resume.
+  disk, the two things that make it safe to press twice (idempotent on
+  `para_path`, and a vault that cannot be read is an error rather than an empty
+  resume), and the reply shape `llm.request.chat` actually answers with.
   """
   use ExUnit.Case, async: false
 
@@ -28,25 +29,54 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
     def list(_tenant), do: :persistent_term.get({__MODULE__, :list}, {:ok, []})
 
     def create_from_parsed(payload, metadata) do
-      send(self(), {:stored, payload, metadata})
+      send(:persistent_term.get({__MODULE__, :test_pid}, self()), {:stored, payload, metadata})
       {:ok, Map.put(payload, "id", "new-resume-id")}
     end
   end
 
+  # The real llm answer, captured from `llm.request.chat`: a flat map with
+  # `content`, no `ok` key, and the JSON as a string.
+  defmodule Asker do
+    @moduledoc false
+    def ask(_payload) do
+      case :persistent_term.get({__MODULE__, :reply}, {:error, :unset}) do
+        {:ok, reply} -> {:ok, reply}
+        other -> other
+      end
+    end
+  end
+
+  @parsed %{
+    "identity" => %{"name" => "Abigayle Malson", "summary" => "SRE"},
+    "roles" => [%{"title" => "SRE", "company" => "CoreWeave"}],
+    "skills" => [%{"name" => "kubernetes"}]
+  }
+
+  @reply %{"content" => Jason.encode!(@parsed), "model_used" => "gemma4:31b-cloud"}
+
   setup do
-    previous_reader = Application.get_env(:bot_army_job_applications, :resume_reader)
-    previous_store = Application.get_env(:bot_army_job_applications, :resume_store)
+    previous = %{
+      reader: Application.get_env(:bot_army_job_applications, :resume_reader),
+      store: Application.get_env(:bot_army_job_applications, :resume_store),
+      asker: Application.get_env(:bot_army_job_applications, :resume_llm_asker)
+    }
 
     Application.put_env(:bot_army_job_applications, :resume_reader, Reader)
     Application.put_env(:bot_army_job_applications, :resume_store, Store)
-    :persistent_term.put({Reader, :reply}, {:ok, "# Abigayle Malson\n\nSRE"})
+    Application.put_env(:bot_army_job_applications, :resume_llm_asker, Asker)
+
+    :persistent_term.put({Reader, :reply}, {:ok, "# Abigayle Malson\n\nSRE at CoreWeave"})
     :persistent_term.put({Store, :list}, {:ok, []})
+    :persistent_term.put({Store, :test_pid}, self())
+    :persistent_term.put({Asker, :reply}, {:ok, @reply})
 
     on_exit(fn ->
-      restore(:resume_reader, previous_reader)
-      restore(:resume_store, previous_store)
-      :persistent_term.erase({Reader, :reply})
-      :persistent_term.erase({Store, :list})
+      restore(:resume_reader, previous.reader)
+      restore(:resume_store, previous.store)
+      restore(:resume_llm_asker, previous.asker)
+
+      for key <- [{Reader, :reply}, {Store, :list}, {Store, :test_pid}, {Asker, :reply}],
+          do: :persistent_term.erase(key)
     end)
 
     :ok
@@ -65,6 +95,21 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
   test "a payload with no tenant_id is refused before anything is read" do
     assert %{"ok" => false, "stage" => "validation", "error" => "missing tenant_id"} =
              ResumeImportHandler.handle_import(%{"para_path" => @path}, nil)
+
+    refute_received {:stored, _, _}
+  end
+
+  test "the vault text is parsed and stored, with the vault path as its provenance" do
+    assert %{"ok" => true, "resume_id" => "new-resume-id", "para_path" => @path} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, metadata}
+    assert payload["identity"]["name"] == "Abigayle Malson"
+    assert metadata["file_path"] == @path
+    assert metadata["tenant_id"] == @tenant
   end
 
   test "an already-imported path returns the existing resume instead of a duplicate" do
@@ -75,10 +120,12 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
                %{"para_path" => @path, "tenant_id" => @tenant},
                nil
              )
+
+    refute_received {:stored, _, _}
   end
 
   test "an unreadable vault fails; it does not store an empty resume" do
-    :persistent_term.put({Reader, :reply}, {:error, :enoent})
+    :persistent_term.put({Reader, :reply}, {:error, {:refused, "path is not a file"}})
 
     assert %{"ok" => false, "stage" => "vault", "para_path" => @path} =
              ResumeImportHandler.handle_import(
@@ -99,13 +146,33 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
              )
   end
 
-  test "with no NATS connection the parse fails loudly and nothing is stored" do
-    assert %{"ok" => false, "stage" => "parsing"} =
-             ResumeImportHandler.handle_import(
-               %{"para_path" => @path, "tenant_id" => @tenant},
-               nil
-             )
+  describe "extract_json_from_response/1" do
+    test "reads content, the shape llm.request.chat actually answers with" do
+      assert {:ok, parsed} = ResumeImportHandler.extract_json_from_response(@reply)
+      assert parsed["identity"]["name"] == "Abigayle Malson"
+    end
 
-    refute_received {:stored, _, _}
+    test "unwraps a fenced json block in prose" do
+      reply = %{"content" => "Here it is:\n```json\n#{Jason.encode!(@parsed)}\n```\nThanks!"}
+
+      assert {:ok, parsed} = ResumeImportHandler.extract_json_from_response(reply)
+      assert parsed["roles"] == [%{"title" => "SRE", "company" => "CoreWeave"}]
+    end
+
+    test "still accepts the older data/response wrappers" do
+      assert {:ok, _} =
+               ResumeImportHandler.extract_json_from_response(%{"data" => @parsed})
+
+      assert {:ok, _} =
+               ResumeImportHandler.extract_json_from_response(%{
+                 "data" => %{"response" => Jason.encode!(@parsed)}
+               })
+    end
+
+    test "an llm refusal is an error, not an empty resume" do
+      refusal = %{"code" => "validation_error", "error" => "missing_prompt", "ok" => false}
+
+      assert {:error, _} = ResumeImportHandler.extract_json_from_response(refusal)
+    end
   end
 end

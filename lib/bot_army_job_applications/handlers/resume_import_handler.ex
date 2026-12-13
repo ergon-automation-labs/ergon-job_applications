@@ -98,11 +98,11 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
     else
       {:error, reason, stage} ->
         Logger.error("ResumeImportHandler failed at #{stage}: #{inspect(reason)}")
-        %{"ok" => false, "error" => to_string(reason), "stage" => stage}
+        %{"ok" => false, "error" => reason_text(reason), "stage" => stage}
 
       {:error, reason} ->
         Logger.error("ResumeImportHandler failed: #{inspect(reason)}")
-        %{"ok" => false, "error" => to_string(reason), "stage" => "unknown"}
+        %{"ok" => false, "error" => reason_text(reason), "stage" => "unknown"}
     end
   end
 
@@ -132,7 +132,7 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
       {:error, "extraction failed: #{inspect(e)}", "extraction"}
   end
 
-  defp parse_resume(resume_text, nats_conn) do
+  defp parse_resume(resume_text, _nats_conn) do
     Logger.info("[ResumeImportHandler] parse_resume starting")
 
     system_prompt = """
@@ -144,14 +144,9 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
     }
     """
 
-    request = %{
-      "query" => resume_text,
-      "system_prompt" => system_prompt
-    }
-
     Logger.debug("[ResumeImportHandler] parse_resume: calling query_llm")
 
-    case query_llm(request, nats_conn) do
+    case query_llm(system_prompt, resume_text) do
       {:ok, response} ->
         Logger.info("[ResumeImportHandler] parse_resume: got LLM response")
 
@@ -175,54 +170,114 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
       {:error, "parsing failed: #{inspect(e)}", "parsing"}
   end
 
-  defp query_llm(request, nats_conn) do
-    Logger.info("[ResumeImportHandler] query_llm starting")
+  # `llm.request.chat` refuses `query`/`system_prompt` (`missing_prompt`) and
+  # answers a flat map with `content`, `model_used`, `tokens` and no `ok` key.
+  # Both halves of that were wrong here, so every import — file or vault — came
+  # back "missing required fields" in ~110 ms and nothing was ever stored. Same
+  # shape as `ParadigmTranslator.request_translation/1`, which already had it.
+  @llm_timeout_ms 180_000
 
-    if nats_conn == nil do
-      Logger.error("[ResumeImportHandler] query_llm: NATS connection not configured")
-      {:error, "nats connection not configured"}
-    else
-      Logger.info("[ResumeImportHandler] query_llm: sending request to llm.request.chat")
-
-      case Gnat.request(nats_conn, "llm.request.chat", Jason.encode!(request), timeout: 30_000) do
-        {:ok, %{body: body}} ->
-          Logger.info("[ResumeImportHandler] query_llm: got response")
-
-          case Jason.decode(body) do
-            {:ok, response} ->
-              Logger.info("[ResumeImportHandler] query_llm: response decoded")
-              {:ok, response}
-
-            {:error, err} ->
-              Logger.error("[ResumeImportHandler] query_llm: JSON decode error: #{inspect(err)}")
-              {:error, "invalid json response"}
-          end
-
-        {:error, reason} ->
-          Logger.error("[ResumeImportHandler] query_llm: request failed: #{inspect(reason)}")
-          {:error, reason}
-      end
-    end
-  catch
-    :exit, err ->
-      Logger.error("[ResumeImportHandler] query_llm: exit exception: #{inspect(err)}")
-      {:error, "nats connection error"}
+  # The asker is a module with `ask/1` so a test can answer without a broker — the
+  # suite runs with no LLM (and no network) unless it opts in.
+  defp llm_asker do
+    Application.get_env(:bot_army_job_applications, :resume_llm_asker, __MODULE__)
   end
 
-  defp extract_json_from_response(response) when is_map(response) do
-    data = response["data"] || response["response"] || response
+  @doc "Ask `llm.request.chat`. The default `:resume_llm_asker`; tests replace it."
+  def ask(payload) do
+    BotArmyLibraryRuntime.NATS.Publisher.request("llm.request.chat", payload,
+      timeout_ms: @llm_timeout_ms
+    )
+  end
 
-    if is_map(data) do
-      {:ok, data}
-    else
-      case Jason.decode(to_string(data)) do
-        {:ok, parsed} -> {:ok, parsed}
-        {:error, _} -> {:error, "could not extract json"}
-      end
+  defp query_llm(system_prompt, resume_text) do
+    payload = %{
+      "messages" => [
+        %{"role" => "system", "content" => system_prompt},
+        %{"role" => "user", "content" => resume_text}
+      ],
+      "source" => "local_ollama",
+      "temperature" => 0,
+      "think" => false
+    }
+
+    case llm_asker().ask(payload) do
+      {:ok, reply} when is_map(reply) ->
+        {:ok, reply}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp extract_json_from_response(_), do: {:error, "invalid response format"}
+  @doc """
+  Reduce an `llm.request.chat` reply to the map it asked for.
+
+  The reply is flat: `%{"content" => "{\"identity\": ...}"}`. Older shapes put the
+  body under `data`/`response`; all three are accepted here, and a fenced
+  ```json block is unwrapped, because a model that answers in prose is not a
+  reason to throw the parse away.
+  """
+  def extract_json_from_response(response) when is_map(response) do
+    cond do
+      # A refusal is not an answer. `%{"code" => "validation_error", "ok" => false}`
+      # used to sail through as a "parsed" map and fail later as "missing
+      # required fields", which named the wrong problem.
+      Map.get(response, "ok") == false ->
+        {:error, {:llm_refused, response["error"] || response["code"] || "refused"}}
+
+      is_nil(Map.get(response, "content")) and is_binary(Map.get(response, "code")) ->
+        {:error, {:llm_refused, response["error"] || response["code"]}}
+
+      true ->
+        response
+        |> reply_body()
+        |> decode_json_body()
+    end
+  end
+
+  def extract_json_from_response(_), do: {:error, "invalid response format"}
+
+  defp reply_body(reply) when is_map(reply) do
+    case reply do
+      %{"content" => content} when is_binary(content) ->
+        content
+
+      %{"data" => %{"content" => content}} when is_binary(content) ->
+        content
+
+      %{"data" => data} when is_map(data) ->
+        data
+
+      %{"response" => response} ->
+        response
+
+      other ->
+        other
+    end
+  end
+
+  defp decode_json_body(body) when is_map(body), do: {:ok, body}
+
+  defp decode_json_body(body) when is_binary(body) do
+    body
+    |> strip_code_fence()
+    |> Jason.decode()
+    |> case do
+      {:ok, parsed} when is_map(parsed) -> {:ok, parsed}
+      {:ok, _} -> {:error, "response is not a json object"}
+      {:error, _} -> {:error, "could not extract json"}
+    end
+  end
+
+  defp decode_json_body(_), do: {:error, "could not extract json"}
+
+  defp strip_code_fence(text) do
+    case Regex.run(~r/```(?:json)?\s*(.+?)\s*```/s, text) do
+      [_, inner] -> inner
+      _ -> String.trim(text)
+    end
+  end
 
   defp validate_structure(parsed) when is_map(parsed) do
     with true <- is_map(parsed["identity"]),
@@ -291,7 +346,7 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
                 %{
                   "ok" => false,
-                  "error" => to_string(reason),
+                  "error" => reason_text(reason),
                   "stage" => stage,
                   "para_path" => para_path
                 }
@@ -301,7 +356,7 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
                 %{
                   "ok" => false,
-                  "error" => to_string(reason),
+                  "error" => reason_text(reason),
                   "stage" => "vault",
                   "para_path" => para_path
                 }
@@ -325,6 +380,12 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
   defp resume_store do
     Application.get_env(:bot_army_job_applications, :resume_store, ResumeStore)
   end
+
+  # A vault refusal is `{:refused, "path is not a file"}`, not a string; calling
+  # `to_string/1` on it raised inside the error path and turned a clean "the
+  # vault said no" into a crash the operator had to read the log to understand.
+  defp reason_text(reason) when is_binary(reason), do: reason
+  defp reason_text(reason), do: inspect(reason)
 
   defp read_para(para_path) do
     case para_reader().read(para_path) do
