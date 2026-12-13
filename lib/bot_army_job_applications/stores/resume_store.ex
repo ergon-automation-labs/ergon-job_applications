@@ -125,17 +125,28 @@ defmodule BotArmyJobApplications.ResumeStore do
         }
       )
 
-    case Repo.transaction(fn ->
-           case Repo.insert(changeset) do
-             {:ok, db_resume} ->
-               create_roles_and_bullets!(resume_id, parsed_data, tenant_id)
-               create_skills!(resume_id, parsed_data, tenant_id)
-               {:ok, db_resume}
+    # A database constraint violation raises out of the transaction, and an
+    # unhandled raise here takes the whole store down (it restarts, and the
+    # caller's `GenServer.call` dies with `:exit` instead of getting an error).
+    # One bad resume is not a reason to lose every loaded resume.
+    result =
+      try do
+        Repo.transaction(fn ->
+          case Repo.insert(changeset) do
+            {:ok, db_resume} ->
+              create_roles_and_bullets!(resume_id, parsed_data, tenant_id)
+              create_skills!(resume_id, parsed_data, tenant_id)
+              {:ok, db_resume}
 
-             {:error, changeset} ->
-               Repo.rollback(changeset)
-           end
-         end) do
+            {:error, changeset} ->
+              Repo.rollback(changeset)
+          end
+        end)
+      rescue
+        error -> {:error, error}
+      end
+
+    case result do
       {:ok, db_resume} ->
         resume = schema_to_map(db_resume)
         new_state = Map.put(state, resume_id, resume)

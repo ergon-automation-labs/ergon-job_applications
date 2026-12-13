@@ -329,7 +329,8 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
           :missing ->
             with {:ok, text} <- read_para(para_path),
                  {:ok, parsed} <- parse_resume(text, nats_conn),
-                 {:ok, resume} <- store_resume(parsed, tenant_id, user_id, para_path) do
+                 {:ok, resume} <-
+                   store_resume(parsed, tenant_id, operator_user_id(user_id), para_path) do
               %{
                 "ok" => true,
                 "resume_id" => resume["id"],
@@ -413,6 +414,17 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
         :missing
     end
   end
+
+  # The fleet's single operator. `resumes.user_id` is NOT NULL, so an import with
+  # no user id used to die inside the transaction with a constraint violation and
+  # nothing to show for a 40 s model call.
+  @default_user_id "00000000-0000-0000-0000-000000000002"
+
+  defp operator_user_id(nil) do
+    BotArmyLibraryRuntime.ConfigLoader.get("BOT_ARMY_USER_ID", @default_user_id)
+  end
+
+  defp operator_user_id(user_id) when is_binary(user_id), do: user_id
 
   defp store_resume(parsed_data, tenant_id, user_id) do
     store_resume(parsed_data, tenant_id, user_id, nil)
