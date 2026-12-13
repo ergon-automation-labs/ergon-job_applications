@@ -260,9 +260,16 @@ defmodule BotArmyJobApplications.ApplicationServer do
     {:stop, :normal, state}
   end
 
-  defp schema_to_map(%BotArmyJobApplications.Schemas.Application{} = app) do
+  @doc false
+  # `tenant_id` and `user_id` are NOT NULL columns on `applications`. This map is
+  # the only state the server holds, and `set_artifacts/2` hands `state["tenant_id"]`
+  # straight to the store — so leaving it out made every artifact write a
+  # `FunctionClauseError` in the store, one layer below the caller that could see it.
+  def schema_to_map(%BotArmyJobApplications.Schemas.Application{} = app) do
     %{
       "id" => app.id |> to_string(),
+      "tenant_id" => app.tenant_id && to_string(app.tenant_id),
+      "user_id" => app.user_id && to_string(app.user_id),
       "listing_id" => app.listing_id,
       "company" => app.company,
       "role_title" => app.role_title,
