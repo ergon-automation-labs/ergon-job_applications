@@ -243,6 +243,21 @@ defmodule BotArmyJobApplications.ResumeStore do
             case Repo.transaction(fn ->
                    case Repo.update(changeset) do
                      {:ok, updated_db_resume} ->
+                       # Bullets hang off role ids, and a replaced role gets a new
+                       # id, so deleting the roles without their bullets leaves the
+                       # old ones orphaned and growing with every replace.
+                       Repo.delete_all(
+                         from(b in ResumeBullet,
+                           where:
+                             b.role_id in subquery(
+                               from(r in ResumeRole,
+                                 where: r.resume_id == ^resume_id,
+                                 select: r.id
+                               )
+                             )
+                         )
+                       )
+
                        Repo.delete_all(
                          from(r in ResumeRole,
                            where: r.resume_id == ^resume_id

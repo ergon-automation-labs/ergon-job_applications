@@ -160,8 +160,11 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
       merge two bullets into one, and do not invent a bullet that is not in the
       text. Keep any bold lead-in (e.g. `**Distributed Agent Runtime**: ...`).
     - A role with no bullets gets `"bullets": []`.
-    - `start_date` and `end_date` come from the dates as written (e.g. "2019 – 2026");
-      use null where the text has none.
+    - `start_date` and `end_date` are ISO 8601 dates (`YYYY-MM-DD`). If the text
+      gives only a year, use `YYYY-01-01`. If it gives a range, split it. If the
+      role is current, `end_date` is null. Never put a range, `Present`, or prose
+      in these two fields — a database column with a date type rejects the whole
+      resume over one of them.
     """
 
     Logger.debug("[ResumeImportHandler] parse_resume: calling query_llm")
@@ -318,7 +321,10 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
     roles =
       Enum.map(parsed["roles"], fn
         role when is_map(role) ->
-          Map.put(role, "bullets", normalize_bullets(role["bullets"]))
+          role
+          |> Map.put("bullets", normalize_bullets(role["bullets"]))
+          |> Map.put("start_date", normalize_date(role["start_date"]))
+          |> Map.put("end_date", normalize_date(role["end_date"]))
 
         other ->
           %{"title" => to_string(other), "company" => "", "bullets" => []}
@@ -326,6 +332,30 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
     Map.put(parsed, "roles", roles)
   end
+
+  # The dates are what a model gets wrong first: asked for a start and an end it
+  # answers "2019 – 2026" or "March 2025", and `resume_roles.start_date` is a
+  # `:date`. The changeset then failed `{"is invalid"}` and the whole replace
+  # rolled back — a resume with 45 skills and 30 bullets was refused over a
+  # separator character. Take the year; say nothing rather than guess the month.
+  defp normalize_date(%Date{} = date), do: Date.to_iso8601(date)
+
+  defp normalize_date(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case Date.from_iso8601(trimmed) do
+      {:ok, date} ->
+        Date.to_iso8601(date)
+
+      {:error, _} ->
+        case Regex.run(~r/(\d{4})/, trimmed) do
+          [_, year] -> "#{year}-01-01"
+          _ -> nil
+        end
+    end
+  end
+
+  defp normalize_date(_), do: nil
 
   defp normalize_bullets(bullets) when is_list(bullets) do
     bullets

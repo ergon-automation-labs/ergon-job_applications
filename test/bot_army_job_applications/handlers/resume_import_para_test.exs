@@ -194,6 +194,33 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
     assert Enum.all?(payload["roles"], &Map.has_key?(&1, "bullets"))
   end
 
+  test "a date a model writes as a range becomes a date or nothing, never invalid" do
+    parsed = %{
+      @parsed
+      | "roles" => [
+          %{
+            "title" => "SRE",
+            "company" => "CoreWeave",
+            "start_date" => "2019 – 2026",
+            "end_date" => "Present"
+          }
+        ]
+    }
+
+    :persistent_term.put({Asker, :reply}, {:ok, %{"content" => Jason.encode!(parsed)}})
+
+    assert %{"ok" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, _metadata}
+    assert [role] = payload["roles"]
+    assert role["start_date"] == "2019-01-01"
+    assert role["end_date"] == nil
+  end
+
   test "force re-reads an imported path and replaces the parsed derivative" do
     :persistent_term.put({Store, :list}, {:ok, [%{"id" => "kept", "source_file_path" => @path}]})
 
