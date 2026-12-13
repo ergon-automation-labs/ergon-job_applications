@@ -32,6 +32,8 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     end
   end
 
+  @fit_attempts 2
+
   @doc """
   The fit voice: the posting read against the resume, in plain terms.
 
@@ -43,15 +45,92 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
   def translate_fit(listing, profile) when is_map(listing) do
     Logger.info("Fit translation for listing #{listing["id"]}")
 
-    case request_translation(build_fit_prompt(listing, profile)) do
+    fit_with_retries(build_fit_prompt(listing, profile), listing["id"], @fit_attempts)
+  end
+
+  defp fit_with_retries(prompt, listing_id, attempts_left) do
+    case prompt |> request_translation() |> check_fit() do
       {:ok, translation} ->
         {:ok, translation}
 
+      {:error, reason} when attempts_left > 1 ->
+        Logger.info("Fit translation retry for #{listing_id}: #{inspect(reason)}")
+        fit_with_retries(prompt, listing_id, attempts_left - 1)
+
       {:error, reason} ->
-        Logger.error("Fit translation failed for #{listing["id"]}: #{inspect(reason)}")
+        Logger.error("Fit translation failed for #{listing_id}: #{inspect(reason)}")
         {:error, reason}
     end
   end
+
+  defp check_fit({:ok, translation}) do
+    case fit_problems(translation) do
+      [] -> {:ok, translation}
+      problems -> {:error, {:fit_rejected, problems}}
+    end
+  end
+
+  defp check_fit({:error, _} = error), do: error
+
+  # Phrases that claim team membership, first-person work, or scale the resume does not
+  # state. Matched case-insensitively against the candidate-facing fields only.
+  @overclaims [
+    "uniquely",
+    "our team",
+    "we have",
+    "i've ",
+    "i have ",
+    "i built",
+    "i am ",
+    "i'm ",
+    "globally",
+    "large-scale",
+    "large scale",
+    "production-grade",
+    "enterprise",
+    "massive",
+    "proven",
+    "proves",
+    "expertise",
+    "possesses",
+    "achieving",
+    "required reliability",
+    "guarantee"
+  ]
+
+  @doc false
+  def fit_problems(translation) when is_map(translation) do
+    attack = translation["attack_plan"]
+
+    incomplete =
+      if is_map(attack) and
+           Enum.all?(["hook", "solution", "decree"], &nonblank?(attack[&1])),
+         do: [],
+         else: [:attack_plan_incomplete]
+
+    claims =
+      translation
+      |> Map.take(["paradigm_match", "attack_plan"])
+      |> Map.values()
+      |> Enum.flat_map(&strings/1)
+      |> Enum.flat_map(fn text ->
+        lower = String.downcase(text)
+        Enum.filter(@overclaims, &String.contains?(lower, &1))
+      end)
+      |> Enum.uniq()
+      |> Enum.map(&{:claim, &1})
+
+    incomplete ++ claims
+  end
+
+  def fit_problems(_), do: [:not_a_map]
+
+  defp nonblank?(text), do: is_binary(text) and String.trim(text) != ""
+
+  defp strings(text) when is_binary(text), do: [text]
+  defp strings(map) when is_map(map), do: map |> Map.values() |> Enum.flat_map(&strings/1)
+  defp strings(list) when is_list(list), do: Enum.flat_map(list, &strings/1)
+  defp strings(_), do: []
 
   @doc false
   def build_fit_prompt(listing, profile) do
