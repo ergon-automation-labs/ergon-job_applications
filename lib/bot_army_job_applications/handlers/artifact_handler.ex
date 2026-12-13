@@ -23,7 +23,9 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
   Initiates the two-phase artifact generation pipeline.
   """
   def handle_request(message) do
-    %{tenant_id: tenant_id, user_id: _user_id} = BotArmyLibraryCore.Tenant.extract_context(message)
+    %{tenant_id: tenant_id, user_id: _user_id} =
+      BotArmyLibraryCore.Tenant.extract_context(message)
+
     event_id = message["event_id"]
     payload = message["payload"]
 
@@ -389,7 +391,8 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
       :ok ->
         Logger.info("Initiated cover letter generation for application: #{application_id}")
         # Store the composed resume for later use
-        resume_md = format_resume_bullets(composed["roles"], composed["summary"])
+        resume_md =
+          format_resume_bullets(composed["roles"], composed["summary"], composed["skills"])
 
         BotArmyJobApplications.ApplicationServer.set_artifacts(
           application_id,
@@ -406,14 +409,19 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     end
   end
 
-  defp format_resume_bullets(roles, summary) do
-    # Format composed resume as markdown
+  @doc false
+  # Public so the shape can be tested without an LLM round trip. The composer
+  # scores and filters the resume's skills for the job, and this function used to
+  # drop them on the floor: the variant was a summary and a list of roles, while
+  # the vault resume it was derived from leads with its skills.
+  def format_resume_bullets(roles, summary, skills \\ []) do
     header = """
     # Resume
 
     ## Summary
     #{summary}
 
+    #{format_skills(skills)}
     """
 
     roles_md =
@@ -433,6 +441,15 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
 
     header <> roles_md
   end
+
+  defp format_skills(skills) when is_list(skills) do
+    case Enum.map(skills, & &1["name"]) |> Enum.reject(&(is_nil(&1) or &1 == "")) do
+      [] -> ""
+      names -> "## Skills\n#{Enum.join(names, ", ")}\n\n"
+    end
+  end
+
+  defp format_skills(_), do: ""
 
   defp publish_artifact_result(application) do
     artifacts = application["artifacts"] || %{}

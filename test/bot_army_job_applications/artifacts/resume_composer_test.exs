@@ -279,3 +279,38 @@ defmodule BotArmyJobApplications.ResumeComposerTest do
     end
   end
 end
+
+defmodule BotArmyJobApplications.ArtifactHandlerFormatTest do
+  use ExUnit.Case, async: true
+
+  alias BotArmyJobApplications.Handlers.ArtifactHandler
+
+  @roles [
+    %{
+      "title" => "SRE",
+      "company" => "Filevine",
+      "bullets" => [%{"selected_text" => "Ran Kubernetes"}, %{"selected_text" => "Owned paging"}]
+    }
+  ]
+
+  test "the variant carries the skills the composer picked, because the source resume does" do
+    md =
+      ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [
+        %{"name" => "Kubernetes"},
+        %{"name" => "Terraform"},
+        %{"name" => ""},
+        %{"name" => nil}
+      ])
+
+    assert md =~ "## Summary\nSystems engineer"
+    assert md =~ "## Skills\nKubernetes, Terraform"
+    assert md =~ "### SRE at Filevine"
+    assert md =~ "- Ran Kubernetes"
+  end
+
+  test "no skills means no empty heading" do
+    md = ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [])
+    refute md =~ "## Skills"
+    assert md =~ "### SRE at Filevine"
+  end
+end
