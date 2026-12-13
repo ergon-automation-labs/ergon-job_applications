@@ -37,6 +37,9 @@ defmodule BotArmyJobApplications.Handlers.IngestFitTest do
     tenant_id = "00000000-0000-0000-0000-000000000001"
 
     BotArmyJobApplications.ListingStoreMock
+    # A qualifying listing makes the fit trigger read the store for a stored fit
+    # translation. Nothing is stored here, so the read answers not_found.
+    |> stub(:get, fn _tenant, _id -> {:error, :not_found} end)
     |> expect(:get_by_dedup_hash, fn ^tenant_id, _hash -> {:error, :not_found} end)
     |> expect(:create, fn attrs ->
       assert attrs["fit_score"] >= 7
@@ -62,6 +65,9 @@ defmodule BotArmyJobApplications.Handlers.IngestFitTest do
     tenant_id = "00000000-0000-0000-0000-000000000001"
 
     BotArmyJobApplications.ListingStoreMock
+    # A qualifying listing makes the fit trigger read the store for a stored fit
+    # translation. Nothing is stored here, so the read answers not_found.
+    |> stub(:get, fn _tenant, _id -> {:error, :not_found} end)
     |> expect(:get_by_dedup_hash, fn ^tenant_id, _hash -> {:error, :not_found} end)
     |> expect(:create, fn attrs ->
       assert is_integer(attrs["fit_score"])
@@ -83,6 +89,9 @@ defmodule BotArmyJobApplications.Handlers.IngestFitTest do
     tenant_id = "00000000-0000-0000-0000-000000000001"
 
     BotArmyJobApplications.ListingStoreMock
+    # A qualifying listing makes the fit trigger read the store for a stored fit
+    # translation. Nothing is stored here, so the read answers not_found.
+    |> stub(:get, fn _tenant, _id -> {:error, :not_found} end)
     |> expect(:get_by_dedup_hash, fn ^tenant_id, _hash -> {:error, :not_found} end)
     |> expect(:create, fn attrs ->
       refute Map.has_key?(attrs, "fit_score")

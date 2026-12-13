@@ -62,6 +62,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       description: "Score listings against the PARA resumes (fit_score), oldest first"
     },
     %{
+      subject: "job.listings.fit.backfill",
+      type: :request_reply,
+      description: "Write the fit-voice translation for listings that qualify and lack one"
+    },
+    %{
       subject: "job.resume.profile",
       type: :request_reply,
       description: "Report the loaded resume profile (skills, families, sources, errors)"
@@ -406,6 +411,34 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       Gnat.pub(state.conn, reply_to, response)
     end
 
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:msg, %{topic: "job.listings.fit.backfill", reply_to: reply_to, body: body} = _msg},
+        state
+      )
+      when is_binary(reply_to) and reply_to != "" do
+    {limit, force} = rescore_options(body)
+    tenant = tenant_id()
+
+    # Runs in a task: a qualifying listing takes seconds to translate, and the caller
+    # gets the count of what was started, not a wait for every one.
+    Task.start(fn ->
+      count = RecommendationHandler.fit_backfill(tenant, limit, force)
+      Logger.info("Fit backfill finished: #{count} listing(s) translated")
+    end)
+
+    response =
+      BotArmyLibraryRuntime.NATS.Reply.ok(%{
+        "status" => "started",
+        "tenant_id" => tenant,
+        "limit" => limit,
+        "force" => force
+      })
+
+    if state.conn, do: Gnat.pub(state.conn, reply_to, response)
     {:noreply, state}
   end
 

@@ -211,6 +211,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   """
   def score_listing_async(listing, tenant_id) when is_map(listing) do
     translate_if_high_signal(listing, tenant_id)
+    fit_if_qualifies(listing, tenant_id)
 
     case get_default_resume(tenant_id, nil) do
       {:ok, resume} ->
@@ -313,7 +314,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
     listing_id = listing["id"]
 
     case listing_store().update(tenant_id, listing_id, %{
-           "paradigm_translation" => translation,
+           "paradigm_translation" => keep_fit(translation, tenant_id, listing_id),
            "synthesized_at" => DateTime.utc_now() |> DateTime.to_naive()
          }) do
       {:ok, stored} ->
@@ -324,6 +325,116 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       {:error, reason} ->
         Logger.error("Failed to store translation for listing #{listing_id}: #{inspect(reason)}")
         {:error, reason}
+    end
+  end
+
+  @doc """
+  The fit voice, kept under `"fit"` in the same translation map as the sovereign one.
+
+  A sovereign write is a whole-map replace, so it keeps whatever `"fit"` is stored
+  right now. Both the read and the write go to the store, not to the listing a
+  caller was handed, so a fit write that lands between them is not lost.
+  """
+  def keep_fit(translation, tenant_id, listing_id) when is_map(translation) do
+    case stored_translation(tenant_id, listing_id)["fit"] do
+      fit when is_map(fit) -> Map.put(translation, "fit", fit)
+      _ -> translation
+    end
+  end
+
+  @doc "Store the fit translation beside the sovereign one, without touching it."
+  def persist_fit(listing, fit, tenant_id) do
+    listing_id = listing["id"]
+    stamped = Map.put(fit, "at", DateTime.utc_now() |> DateTime.to_iso8601())
+
+    merged =
+      tenant_id
+      |> stored_translation(listing_id)
+      |> Map.put("fit", stamped)
+
+    listing_store().update(tenant_id, listing_id, %{"paradigm_translation" => merged})
+  end
+
+  @doc """
+  Translate a listing in the fit voice when it is worth a look: an integer fit score
+  at or above the radar threshold, and no fit translation stored yet.
+
+  Public and pure in its gate (`fit_qualifies?/2`) so the rule is assertable without
+  an LLM or a store. The fit translation does not publish a GTD signal; that is the
+  sovereign path's job, and doing it here would post every fit listing to the inbox.
+  """
+  def fit_if_qualifies(listing, tenant_id) when is_map(listing) do
+    # Check the score before reading the store: most listings never qualify, and an
+    # ingest should not pay a read for each of them.
+    if fit_score_clears?(listing) and
+         fit_qualifies?(listing, stored_translation(tenant_id, listing["id"])) do
+      Task.start(fn -> translate_fit_now(listing, tenant_id) end)
+    end
+
+    :ok
+  end
+
+  def fit_if_qualifies(_listing, _tenant_id), do: :ok
+
+  @doc "The gate for a fit translation. Pure: takes the listing and what is stored."
+  def fit_qualifies?(listing, stored) when is_map(listing) and is_map(stored) do
+    fit_score_clears?(listing) and not is_map(stored["fit"])
+  end
+
+  def fit_qualifies?(_listing, _stored), do: false
+
+  defp fit_score_clears?(listing) do
+    score = listing["fit_score"]
+    is_integer(score) and score >= BotArmyJobApplications.Scoring.threshold()
+  end
+
+  @doc """
+  Run the fit translation now and store it. Answers `{:ok, fit}` or `{:error, reason}`.
+  Shared by the ingest trigger and the backfill door.
+  """
+  def translate_fit_now(listing, tenant_id) do
+    with {:ok, profile} <- BotArmyJobApplications.Scoring.profile(),
+         {:ok, fit} <- ParadigmTranslator.translate_fit(listing, profile),
+         {:ok, _stored} <- persist_fit(listing, fit, tenant_id) do
+      {:ok, fit}
+    else
+      {:error, reason} ->
+        Logger.warning("Fit translation not stored for #{listing["id"]}: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Backfill the fit translation for qualifying listings already in the store.
+
+  Runs one listing at a time, so a slow local model never has a queue of them. `force`
+  re-translates listings that already have one. Answers how many were attempted.
+  """
+  def fit_backfill(tenant_id, limit, force?) do
+    stored_listings = listing_store().list(tenant_id, limit: limit)
+
+    candidates =
+      Enum.filter(stored_listings, fn listing ->
+        stored = stored_translation(tenant_id, listing["id"])
+
+        if force? do
+          fit_qualifies?(listing, Map.delete(stored, "fit"))
+        else
+          fit_qualifies?(listing, stored)
+        end
+      end)
+
+    Enum.each(candidates, fn listing ->
+      translate_fit_now(listing, tenant_id)
+    end)
+
+    length(candidates)
+  end
+
+  defp stored_translation(tenant_id, listing_id) do
+    case listing_store().get(tenant_id, listing_id) do
+      {:ok, %{"paradigm_translation" => t}} when is_map(t) -> t
+      _ -> %{}
     end
   end
 

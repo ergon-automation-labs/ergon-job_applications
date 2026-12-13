@@ -32,6 +32,65 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     end
   end
 
+  @doc """
+  The fit voice: the posting read against the resume, in plain terms.
+
+  Same JSON shape as `translate/1`, so the page draws both the same way. The
+  profile is the one `Scoring.profile/0` loads from PARA, and the prompt is held to
+  the resume and the posting: no invented numbers, and the fleet is described as
+  one person's, not as a team's.
+  """
+  def translate_fit(listing, profile) when is_map(listing) do
+    Logger.info("Fit translation for listing #{listing["id"]}")
+
+    case request_translation(build_fit_prompt(listing, profile)) do
+      {:ok, translation} ->
+        {:ok, translation}
+
+      {:error, reason} ->
+        Logger.error("Fit translation failed for #{listing["id"]}: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  @doc false
+  def build_fit_prompt(listing, profile) do
+    jd = listing["jd_text"] || "No description provided."
+    skills = profile.skills |> Enum.take(30) |> Enum.join(", ")
+    families = Enum.join(profile.families, ", ")
+
+    """
+    You are a plain-spoken hiring advisor for one candidate. Read the job posting and
+    say how the candidate fits it, using only the candidate's resume facts below.
+
+    Candidate resume:
+    Skills named in the resume: #{skills}
+    Role families the resume covers: #{families}
+    Seniority level (0 junior to 5 principal): #{profile.seniority}
+
+    Bot Army (the candidate's own project, if the posting asks for related work):
+    a fleet of Elixir/OTP bots on NATS, designed, built and operated by one person. Describe
+    it as one person's project. Do not add metrics, team sizes or claims the posting or
+    resume does not support.
+
+    Posting:
+    Company: #{listing["company"]}
+    Role: #{listing["role_title"]}
+    JD: #{jd}
+
+    Write:
+    - detected_pain: what the team needs done, in the posting's own terms (2 to 4 items)
+    - mapped_patterns: the resume skills that match those needs, verbatim from the list above
+    - paradigm_match: one or two sentences on where the candidate fits, and where the fit is weak
+    - attack_plan.hook: the first sentence of a cover letter for this role, plain and specific
+    - attack_plan.solution: the strongest true evidence to bring to the interview
+    - attack_plan.decree: one concrete next step before applying
+
+    Output ONLY JSON with these keys: detected_pain, mapped_patterns, paradigm_match,
+    attack_plan (hook, solution, decree).
+    """
+  end
+
   defp build_translation_prompt(listing) do
     role = listing["role_title"]
     company = listing["company"]
