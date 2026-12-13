@@ -471,6 +471,20 @@ defmodule BotArmyJobApplications.ResumeStore do
   # answer `["Salt, Terraform, ..."]` on the second run. Both shapes are accepted
   # here; `Map.get/3` on a bare string raised BadMapError and surfaced as a
   # `:database_error`.
+  # The unique index is `(tenant_id, slug, is_active)` and nothing reads `slug`,
+  # so it carries the resume id: the same skill on two resumes is two rows, and
+  # `load_skills/1` still answers with exactly this resume's skills.
+  defp skill_slug(resume_id, name) do
+    slug =
+      name
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+      |> String.slice(0, 80)
+
+    "#{resume_id}-#{slug}"
+  end
+
   defp skill_map(skill) when is_map(skill), do: skill
   defp skill_map(skill) when is_binary(skill), do: %{"name" => skill}
   defp skill_map(_), do: %{}
@@ -546,7 +560,10 @@ defmodule BotArmyJobApplications.ResumeStore do
             "user_id" => user_id,
             "name" => skill_name(skill),
             "proficiency" => Map.get(skill_map(skill), "proficiency", "intermediate"),
-            "years" => Map.get(skill_map(skill), "years", 0)
+            "years" => Map.get(skill_map(skill), "years", 0),
+            "slug" => skill_slug(resume_id, skill_name(skill)),
+            "version" => 1,
+            "is_active" => true
           }
         )
 
