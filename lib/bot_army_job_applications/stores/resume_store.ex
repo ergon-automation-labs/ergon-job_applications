@@ -134,8 +134,10 @@ defmodule BotArmyJobApplications.ResumeStore do
         Repo.transaction(fn ->
           case Repo.insert(changeset) do
             {:ok, db_resume} ->
-              create_roles_and_bullets!(resume_id, parsed_data, tenant_id)
-              create_skills!(resume_id, parsed_data, tenant_id)
+              user_id = Map.get(file_metadata, "user_id")
+
+              create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id)
+              create_skills!(resume_id, parsed_data, tenant_id, user_id)
               {:ok, db_resume}
 
             {:error, changeset} ->
@@ -244,8 +246,10 @@ defmodule BotArmyJobApplications.ResumeStore do
                          )
                        )
 
-                       create_roles_and_bullets!(resume_id, parsed_data, tenant_id)
-                       create_skills!(resume_id, parsed_data, tenant_id)
+                       user_id = db_resume.user_id
+
+                       create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id)
+                       create_skills!(resume_id, parsed_data, tenant_id, user_id)
                        {:ok, updated_db_resume}
 
                      {:error, changeset} ->
@@ -458,9 +462,28 @@ defmodule BotArmyJobApplications.ResumeStore do
   defp map_to_list(m) when is_list(m), do: m
   defp map_to_list(m) when is_map(m), do: Map.values(m)
 
+  # `resume_roles`, `resume_bullets` and `skills` all carry a NOT NULL `user_id`,
+  # and the changesets cast it — the inserts simply never passed it, so every
+  # import rolled back on the first role with a constraint violation. Nothing had
+  # ever been stored, which is why the surface's resume list was empty.
+  #
+  # The parser is also a model, and a model asked for `[{"name": "..."}]` will
+  # answer `["Salt, Terraform, ..."]` on the second run. Both shapes are accepted
+  # here; `Map.get/3` on a bare string raised BadMapError and surfaced as a
+  # `:database_error`.
+  defp skill_map(skill) when is_map(skill), do: skill
+  defp skill_map(skill) when is_binary(skill), do: %{"name" => skill}
+  defp skill_map(_), do: %{}
+
+  defp skill_name(skill) when is_binary(skill), do: String.slice(skill, 0, 120)
+  defp skill_name(skill), do: Map.get(skill_map(skill), "name", "")
+
+  defp bullet_text(text) when is_binary(text), do: text
+  defp bullet_text(other), do: to_string(other)
+
   # Helper for creating roles and bullets from parsed resume data
   # Transaction-safe variant: rolls back on any insert failure
-  defp create_roles_and_bullets!(resume_id, parsed_data, tenant_id) do
+  defp create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id) do
     roles = Map.get(parsed_data, "roles", [])
 
     Enum.with_index(roles)
@@ -470,6 +493,7 @@ defmodule BotArmyJobApplications.ResumeStore do
           %ResumeRole{resume_id: resume_id},
           %{
             "tenant_id" => tenant_id,
+            "user_id" => user_id,
             "title" => Map.get(role, "title", ""),
             "company" => Map.get(role, "company", ""),
             "start_date" => Map.get(role, "start_date"),
@@ -489,7 +513,8 @@ defmodule BotArmyJobApplications.ResumeStore do
                 %ResumeBullet{role_id: db_role.id},
                 %{
                   "tenant_id" => tenant_id,
-                  "text" => bullet,
+                  "user_id" => user_id,
+                  "text" => bullet_text(bullet),
                   "sort_order" => bullet_idx
                 }
               )
@@ -509,7 +534,7 @@ defmodule BotArmyJobApplications.ResumeStore do
   end
 
   # Transaction-safe variant: rolls back on any insert failure
-  defp create_skills!(resume_id, parsed_data, tenant_id) do
+  defp create_skills!(resume_id, parsed_data, tenant_id, user_id) do
     skills = Map.get(parsed_data, "skills", [])
 
     Enum.each(skills, fn skill ->
@@ -518,9 +543,10 @@ defmodule BotArmyJobApplications.ResumeStore do
           %Skill{resume_id: resume_id},
           %{
             "tenant_id" => tenant_id,
-            "name" => Map.get(skill, "name", ""),
-            "proficiency" => Map.get(skill, "proficiency", "intermediate"),
-            "years" => Map.get(skill, "years", 0)
+            "user_id" => user_id,
+            "name" => skill_name(skill),
+            "proficiency" => Map.get(skill_map(skill), "proficiency", "intermediate"),
+            "years" => Map.get(skill_map(skill), "years", 0)
           }
         )
 
