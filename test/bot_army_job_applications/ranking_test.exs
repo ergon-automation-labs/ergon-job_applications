@@ -71,11 +71,12 @@ defmodule BotArmyJobApplications.RankingTest do
       score_high = Ranking.score(app_high)
       score_low = Ranking.score(app_low)
 
-      # Both should have coverage clamped
-      # Should treat as 1.0 coverage
-      assert score_high > 0.5
-      # With coverage clamped to 0: 0.0*0.4 + 0.9*0.3 + 0.5*0.2 + 0.5*0.1 = 0.42
-      assert score_low > 0.4 and score_low < 0.5
+      # Both should have coverage clamped; salary and tags are unmeasured here, so
+      # they take their weights with them.
+      assert score_high <= 1.0
+      assert score_high > score_low
+      # coverage 0.0*0.4 + state 0.9*0.3 + role 0.5*0.1, over 0.8 known weight
+      assert_in_delta score_low, 0.4, 0.001
     end
 
     test "state priority affects score significantly" do
@@ -395,7 +396,7 @@ defmodule BotArmyJobApplications.RankingTest do
       assert score > 0.0
     end
 
-    test "nil salary_range defaults to neutral 0.5" do
+    test "an unmeasured component takes its weight with it" do
       app = %{
         "coverage_score" => 0.5,
         "state" => "identified",
@@ -404,9 +405,9 @@ defmodule BotArmyJobApplications.RankingTest do
       }
 
       score = Ranking.score(app)
-      # Salary neutral at 0.5: 0.5*0.40 + 0.9*0.30 + 0.5*0.20 + 0.5*0.10 = 0.62
-      # (state "identified" = 0.9, not 0.5)
-      assert Float.round(score, 2) == 0.62
+      # salary is unmeasured, so the rest renormalises over 0.8:
+      # (0.5*0.40 + 0.9*0.30 + 0.5*0.10) / 0.8 = 0.65
+      assert Float.round(score, 2) == 0.65
     end
   end
 

@@ -8,6 +8,12 @@ defmodule BotArmyJobApplications.Ranking do
   - Salary range alignment: 20%
   - Role seniority match: 10%
 
+  A component the application has not been measured on yet is **excluded and the
+  rest renormalised**, not defaulted to the midpoint. Defaulting punished work:
+  an application with no artifacts scored coverage 0.5 (neutral), while the same
+  application after generating them scored its real 0.19 — so pressing Generate
+  moved it *down* the ranking. Unknown is not above measured; unknown is unknown.
+
   ## Usage
 
       applications = ApplicationStore.list()
@@ -57,15 +63,33 @@ defmodule BotArmyJobApplications.Ranking do
   """
   @spec score(application()) :: score()
   def score(application) when is_map(application) do
-    coverage = score_coverage(application)
-    state = score_state(application)
-    salary = score_salary(application)
-    role = score_role(application)
+    components = [
+      {@weights.coverage_score, score_coverage(application)},
+      {@weights.state_priority, score_state(application)},
+      {@weights.salary_alignment, score_salary(application)},
+      {@weights.role_match, score_role(application)}
+    ]
 
-    coverage * @weights.coverage_score +
-      state * @weights.state_priority +
-      salary * @weights.salary_alignment +
-      role * @weights.role_match
+    weighted(components)
+  end
+
+  # A `nil` value means "not measured", and it takes its weight with it. With
+  # nothing measured there is no score to report, and 0.0 is the honest answer:
+  # it sorts an unmeasured application after every measured one instead of above
+  # the ones that were scored low.
+  defp weighted(components) do
+    measured = Enum.reject(components, fn {_weight, value} -> is_nil(value) end)
+    total_weight = Enum.reduce(measured, 0.0, fn {weight, _}, sum -> sum + weight end)
+
+    case total_weight do
+      0.0 ->
+        0.0
+
+      total ->
+        measured
+        |> Enum.reduce(0.0, fn {weight, value}, sum -> sum + weight * value end)
+        |> Kernel./(total)
+    end
   end
 
   @doc """
@@ -111,16 +135,14 @@ defmodule BotArmyJobApplications.Ranking do
   # Scoring Functions
   # ============================================================================
 
-  # Coverage score: resume match to JD (0-1)
+  # Coverage score: resume match to JD (0-1), `nil` until artifacts exist.
   defp score_coverage(application) do
     case Map.get(application, "coverage_score") do
-      nil -> 0.5
-      score when is_float(score) -> score
-      score when is_integer(score) -> score / 100
-      _ -> 0.5
+      nil -> nil
+      score when is_float(score) -> score |> min(1.0) |> max(0.0)
+      score when is_integer(score) -> (score / 100) |> min(1.0) |> max(0.0)
+      _ -> nil
     end
-    |> min(1.0)
-    |> max(0.0)
   end
 
   # State priority: which pipeline stage is most actionable now
@@ -129,12 +151,13 @@ defmodule BotArmyJobApplications.Ranking do
     Map.get(@state_priorities, state, 0.5)
   end
 
-  # Salary alignment: is compensation acceptable?
+  # Salary alignment: is compensation acceptable? `nil` when the posting names no
+  # range — an unstated salary is not a middling salary.
   defp score_salary(application) do
     case Map.get(application, "salary_range") do
-      nil -> 0.5
-      range when is_map(range) -> score_salary_range(range)
-      _ -> 0.5
+      nil -> nil
+      range when is_map(range) and map_size(range) > 0 -> score_salary_range(range)
+      _ -> nil
     end
   end
 
@@ -144,7 +167,7 @@ defmodule BotArmyJobApplications.Ranking do
     score_salary_bounds(min_salary, max_salary)
   end
 
-  defp score_salary_bounds(nil, nil), do: 0.5
+  defp score_salary_bounds(nil, nil), do: nil
 
   defp score_salary_bounds(min, nil) when is_number(min),
     do: if(min >= 100_000, do: 1.0, else: 0.7)
