@@ -240,46 +240,43 @@ defmodule BotArmyJobApplications.ResumeStore do
                 }
               )
 
-            case Repo.transaction(fn ->
-                   case Repo.update(changeset) do
-                     {:ok, updated_db_resume} ->
-                       # Bullets hang off role ids, and a replaced role gets a new
-                       # id, so deleting the roles without their bullets leaves the
-                       # old ones orphaned and growing with every replace.
-                       Repo.delete_all(
-                         from(b in ResumeBullet,
-                           where:
-                             b.role_id in subquery(
-                               from(r in ResumeRole,
-                                 where: r.resume_id == ^resume_id,
-                                 select: r.id
-                               )
-                             )
-                         )
-                       )
+            result =
+              try do
+                Repo.transaction(fn ->
+                  case Repo.update(changeset) do
+                    {:ok, updated_db_resume} ->
+                      # Bullets hang off role ids, and a replaced role gets a new id,
+                      # so deleting the roles without their bullets orphans a
+                      # generation of them on every replace. `resume_bullets.role_id`
+                      # is varchar and `resume_roles.id` is uuid — compared in SQL the
+                      # server has no `varchar = uuid` operator and the whole
+                      # transaction dies there — so ask for the ids as text.
+                      role_ids = Enum.map(role_ids(resume_id), &to_string/1)
+                      Repo.delete_all(from(b in ResumeBullet, where: b.role_id in ^role_ids))
 
-                       Repo.delete_all(
-                         from(r in ResumeRole,
-                           where: r.resume_id == ^resume_id
-                         )
-                       )
+                      Repo.delete_all(from(r in ResumeRole, where: r.resume_id == ^resume_id))
+                      Repo.delete_all(from(s in Skill, where: s.resume_id == ^resume_id))
 
-                       Repo.delete_all(
-                         from(s in Skill,
-                           where: s.resume_id == ^resume_id
-                         )
-                       )
+                      user_id = db_resume.user_id
 
-                       user_id = db_resume.user_id
+                      create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id)
+                      create_skills!(resume_id, parsed_data, tenant_id, user_id)
+                      updated_db_resume
 
-                       create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id)
-                       create_skills!(resume_id, parsed_data, tenant_id, user_id)
-                       updated_db_resume
+                    {:error, changeset} ->
+                      Repo.rollback(changeset)
+                  end
+                end)
+              rescue
+                # A raise here used to take the consumer with it: the store is a
+                # GenServer and the caller was inside `GenServer.call`, so one bad
+                # bullet row restarted the whole NATS consumer mid-import.
+                error ->
+                  Logger.error("replace_full raised: #{inspect(error)}")
+                  {:error, error}
+              end
 
-                     {:error, changeset} ->
-                       Repo.rollback(changeset)
-                   end
-                 end) do
+            case result do
               {:ok, updated_db_resume} ->
                 updated_resume = hydrate_resume(resume_id, schema_to_map(updated_db_resume))
                 new_state = Map.put(state, resume_id, updated_resume)
@@ -321,7 +318,7 @@ defmodule BotArmyJobApplications.ResumeStore do
                  if Enum.any?(role_ids) do
                    Repo.delete_all(
                      from(b in ResumeBullet,
-                       where: b.role_id in ^role_ids
+                       where: b.role_id in ^Enum.map(role_ids, &to_string/1)
                      )
                    )
                  end
@@ -409,6 +406,15 @@ defmodule BotArmyJobApplications.ResumeStore do
       "created_at" => resume.inserted_at |> BotArmyLibraryRuntime.Timestamp.utc_iso8601(),
       "updated_at" => resume.updated_at |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
     }
+  end
+
+  defp role_ids(resume_id) do
+    Repo.all(
+      from(r in ResumeRole,
+        where: r.resume_id == ^resume_id,
+        select: r.id
+      )
+    )
   end
 
   # Load roles (with bullets) and skills so ArtifactHandler/ResumeComposer get full resume
