@@ -398,9 +398,28 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
          {:ok, _stored} <- persist_fit(listing, fit, tenant_id) do
       {:ok, fit}
     else
+      {:error, {:fit_rejected, _} = reason} ->
+        # The model overclaimed. Whatever fit is stored now is the same kind of text,
+        # so clear it rather than leave it on the page.
+        clear_fit(listing, tenant_id)
+        Logger.warning("Fit translation rejected for #{listing["id"]}: #{inspect(reason)}")
+        {:error, reason}
+
       {:error, reason} ->
         Logger.warning("Fit translation not stored for #{listing["id"]}: #{inspect(reason)}")
         {:error, reason}
+    end
+  end
+
+  defp clear_fit(listing, tenant_id) do
+    stored = stored_translation(tenant_id, listing["id"])
+
+    if Map.has_key?(stored, "fit") do
+      listing_store().update(tenant_id, listing["id"], %{
+        "paradigm_translation" => Map.delete(stored, "fit")
+      })
+    else
+      :ok
     end
   end
 

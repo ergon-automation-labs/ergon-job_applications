@@ -91,8 +91,6 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     "massive",
     "proven",
     "proves",
-    "expertise",
-    "possesses",
     "achieving",
     "required reliability",
     "guarantee"

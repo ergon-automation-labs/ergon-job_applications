@@ -155,4 +155,15 @@ defmodule BotArmyJobApplications.FitTranslationTest do
       assert ParadigmTranslator.fit_problems("oops") == [:not_a_map]
     end
   end
+
+  describe "fit_problems/1 word list" do
+    test "expertise and possesses are not treated as overclaims" do
+      translation = %{
+        "paradigm_match" => "The candidate has expertise in Kubernetes and possesses Terraform skills.",
+        "attack_plan" => %{"hook" => "h", "solution" => "s", "decree" => "d"}
+      }
+
+      assert ParadigmTranslator.fit_problems(translation) == []
+    end
+  end
 end
