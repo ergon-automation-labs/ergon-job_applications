@@ -165,20 +165,62 @@ defmodule BotArmyJobApplications.Ranking do
   defp score_salary_bounds(_, _), do: 0.5
 
   # Role seniority match: does the role fit experience level?
+  #
+  # `jd_tags` is a list of strings on every application the artifact pipeline has
+  # scored — the composer and the JD analysis both write a list. This function
+  # only understood the older `%{"seniority" => ...}` map, so a real application
+  # fell through to the neutral 0.5 and the 10% component was a constant. Read the
+  # shapes that are actually written: a list of tags, and the title as a fallback.
   defp score_role(application) do
-    tags = Map.get(application, "jd_tags", %{})
+    tags = Map.get(application, "jd_tags")
+    title = Map.get(application, "role_title") || Map.get(application, "title") || ""
 
     case tags do
-      %{} when map_size(tags) == 0 ->
-        0.5
-
-      map when is_map(map) ->
-        score_role_from_tags(map)
-
-      _ ->
-        0.5
+      map when is_map(map) and map_size(map) > 0 -> score_role_from_tags(map)
+      list when is_list(list) and list != [] -> score_role_from_tag_list(list)
+      _ -> score_role_from_title(title)
     end
   end
+
+  defp score_role_from_tag_list(tags) do
+    strings = Enum.filter(tags, &is_binary/1)
+
+    seniority =
+      case Enum.find_value(strings, &seniority_word(String.downcase(&1))) do
+        nil -> 0.5
+        word -> score_seniority(%{"seniority" => word})
+      end
+
+    # How targeted the posting is, out of the tags the model extracted.
+    specificity =
+      cond do
+        length(strings) >= 12 -> 1.0
+        length(strings) >= 8 -> 0.9
+        length(strings) >= 4 -> 0.7
+        length(strings) >= 1 -> 0.5
+        true -> 0.3
+      end
+
+    (seniority + specificity) / 2
+  end
+
+  defp seniority_word(text) do
+    cond do
+      text =~ ~r/\b(staff|principal|lead)\b/ -> "staff"
+      text =~ ~r/\bsenior\b/ -> "senior"
+      text =~ ~r/\b(junior|entry)\b/ -> "junior"
+      true -> nil
+    end
+  end
+
+  defp score_role_from_title(title) when is_binary(title) do
+    case seniority_word(String.downcase(title)) do
+      nil -> 0.5
+      word -> score_seniority(%{"seniority" => word})
+    end
+  end
+
+  defp score_role_from_title(_), do: 0.5
 
   defp score_role_from_tags(tags) do
     # Score based on tags like seniority, tech specificity, etc.

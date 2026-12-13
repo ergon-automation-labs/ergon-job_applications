@@ -98,6 +98,44 @@ defmodule BotArmyJobApplications.RankingTest do
     end
   end
 
+  describe "role component on the shape the pipeline actually writes" do
+    # The artifact pipeline stores `jd_tags` as a list of strings. This function
+    # only understood `%{"seniority" => ...}`, so a scored application fell through
+    # to the neutral 0.5 and the 10% component was a constant — the ranking page
+    # could not tell a staff role from an internship by tags.
+    test "a list of tags carrying a seniority word is read" do
+      base = %{"coverage_score" => 0.5, "state" => "identified", "salary_range" => nil}
+
+      staff = Ranking.score(Map.merge(base, %{"jd_tags" => ["Staff", "Kubernetes", "Go"]}))
+      plain = Ranking.score(Map.merge(base, %{"jd_tags" => ["Kubernetes", "Go"]}))
+
+      refute staff == plain
+      assert staff > plain
+    end
+
+    test "the title answers when there are no tags at all" do
+      base = %{"coverage_score" => 0.5, "state" => "identified", "salary_range" => nil}
+
+      titled =
+        Ranking.score(Map.merge(base, %{"jd_tags" => nil, "role_title" => "Principal Engineer"}))
+
+      untitled = Ranking.score(Map.merge(base, %{"jd_tags" => nil, "role_title" => ""}))
+
+      assert titled > untitled
+    end
+
+    test "a shape nobody writes still scores" do
+      app = %{
+        "coverage_score" => 0.5,
+        "state" => "identified",
+        "salary_range" => nil,
+        "jd_tags" => 42
+      }
+
+      assert is_float(Ranking.score(app))
+    end
+  end
+
   describe "rank/1" do
     test "sorts applications by score descending" do
       apps = [

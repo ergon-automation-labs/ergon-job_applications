@@ -80,19 +80,37 @@ defmodule BotArmyJobApplications.Handlers.RankingHandler do
   defp validate_rank_payload(_), do: {:error, "payload must be a map"}
 
   defp rank_applications(limit, tier_filter, tenant_id) do
-    applications = ApplicationStore.list(tenant_id)
-    total = length(applications)
-    ranked = Ranking.rank(applications)
+    # `ApplicationStore.list/1` answers `{:ok, apps}`. Handing that tuple to
+    # `Ranking.rank/1` raised `ArgumentError: not a list`, the rescue turned it
+    # into `{:error, reason}`, and the operator got `job.error` for a page whose
+    # whole job is to show numbers — "Failed to rank applications" on every press.
+    with {:ok, applications} <- applications(tenant_id) do
+      total = length(applications)
+      ranked = Ranking.rank(applications)
 
-    filtered = apply_tier_filter(ranked, tier_filter)
-    result = apply_limit(filtered, limit)
-    response_apps = format_response(result)
+      filtered = apply_tier_filter(ranked, tier_filter)
+      result = apply_limit(filtered, limit)
+      response_apps = format_response(result)
 
-    {:ok, response_apps, total}
+      {:ok, response_apps, total}
+    end
   rescue
     reason ->
       {:error, reason}
   end
+
+  defp applications(tenant_id), do: store_applications(ApplicationStore.list(tenant_id))
+
+  @doc false
+  # The store's reply is a shape, and a store that answers the list itself is not a
+  # store that failed: accept both, and say which shape was unexpected if it is
+  # neither. Public so the shapes can be pinned without a GenServer.
+  def store_applications({:ok, applications}) when is_list(applications),
+    do: {:ok, applications}
+
+  def store_applications(applications) when is_list(applications), do: {:ok, applications}
+  def store_applications({:error, reason}), do: {:error, reason}
+  def store_applications(other), do: {:error, {:unexpected_store_reply, other}}
 
   defp apply_tier_filter(ranked, "high") do
     Enum.filter(ranked, fn {_, score} -> score >= 0.75 end)
