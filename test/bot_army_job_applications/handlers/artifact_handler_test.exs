@@ -40,6 +40,47 @@ defmodule ArtifactHandlerTest do
     end
   end
 
+  describe "cover_letter_prompt/3" do
+    # The composer answers skills as maps. `Enum.join` on them raises
+    # String.Chars, and that raise used to take the consumer with it: no cover
+    # letter requested, no resume variant stored, and the row left at whatever
+    # the previous run wrote.
+    setup do
+      application = %{"company" => "Anthropic", "role_title" => "Software Engineer"}
+
+      composed = %{
+        "roles" => [
+          %{
+            "title" => "SRE",
+            "company" => "Filevine",
+            "bullets" => [%{"selected_text" => "Ran Kubernetes", "tag_score" => 2}]
+          }
+        ],
+        "summary" => "Systems engineer",
+        "skills" => [%{"name" => "Kubernetes"}, %{"name" => "Terraform"}],
+        "coverage_score" => 0.5
+      }
+
+      {:ok, application: application, composed: composed}
+    end
+
+    test "names the skills the composer picked", %{application: app, composed: composed} do
+      prompt = ArtifactHandler.cover_letter_prompt(app, composed, ["Kubernetes"])
+
+      assert prompt =~ "Relevant Skills: Kubernetes, Terraform"
+      assert prompt =~ "Relevant Resume Bullets:\n- Ran Kubernetes"
+      assert prompt =~ "Coverage Score: 50%"
+      assert prompt =~ "Company: Anthropic"
+    end
+
+    test "survives skills that are plain strings or junk", %{application: app, composed: composed} do
+      composed = %{composed | "skills" => ["Kubernetes", 42, %{}]}
+      prompt = ArtifactHandler.cover_letter_prompt(app, composed, [])
+
+      assert prompt =~ "Relevant Skills: Kubernetes"
+    end
+  end
+
   describe "ResumeComposer integration" do
     test "compose returns expected structure" do
       resume = %{

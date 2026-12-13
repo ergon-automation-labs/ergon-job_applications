@@ -332,50 +332,7 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
   end
 
   defp initiate_cover_letter_generation(application, composed, jd_tags, application_id, resume_id) do
-    # Prepare context for cover letter generation
-    selected_bullets =
-      composed["roles"]
-      |> Enum.flat_map(fn role -> role["bullets"] end)
-      |> Enum.sort_by(fn bullet -> bullet["tag_score"] end, :desc)
-      |> Enum.take(10)
-
-    selected_skills = composed["skills"] |> Enum.take(5)
-
-    bullets_text =
-      selected_bullets
-      |> Enum.map(fn b -> "- #{b["selected_text"]}" end)
-      |> Enum.join("\n")
-
-    skills_text = selected_skills |> Enum.join(", ")
-
-    # Build cover letter prompt for LLM
-    prompt = """
-    Write a professional cover letter for the following position. \
-    Use the provided resume excerpts and tailor the letter to the job description keywords.
-
-    Company: #{application["company"]}
-    Position: #{application["role_title"]}
-    Coverage Score: #{coverage_pct(composed["coverage_score"])}%
-
-    Key Job Requirements (tags): #{Enum.join(jd_tags, ", ")}
-
-    Relevant Resume Bullets:
-    #{bullets_text}
-
-    Relevant Skills: #{skills_text}
-
-    Resume Summary: #{composed["summary"]}
-
-    Write a compelling cover letter in markdown format. Return only the markdown content, no code blocks.
-
-    IMPORTANT: End with this exact signature format:
-    ---
-
-    Sincerely,
-
-    *[Your Name]*
-    [Your Email] | [Your Phone] | [Your LinkedIn / Portfolio]
-    """
+    prompt = cover_letter_prompt(application, composed, jd_tags)
 
     llm_payload = %{
       "text" => prompt,
@@ -408,6 +365,61 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
         Logger.error("Failed to publish cover letter request: #{inspect(reason)}")
     end
   end
+
+  @doc false
+  # Public so the shape can be tested without an LLM round trip. The composer's
+  # skills are maps; this used to `Enum.join` them directly, which raises
+  # String.Chars once the composer starts returning any skills at all — and the
+  # raise escapes into the consumer, so the cover letter is never requested and
+  # the resume variant is never stored.
+  def cover_letter_prompt(application, composed, jd_tags) do
+    selected_bullets =
+      composed["roles"]
+      |> Enum.flat_map(fn role -> role["bullets"] end)
+      |> Enum.sort_by(fn bullet -> bullet["tag_score"] end, :desc)
+      |> Enum.take(10)
+
+    selected_skills = composed["skills"] |> Enum.take(5)
+
+    bullets_text =
+      selected_bullets
+      |> Enum.map(fn b -> "- #{b["selected_text"]}" end)
+      |> Enum.join("\n")
+
+    skills_text = Enum.map_join(selected_skills, ", ", &skill_name/1)
+
+    """
+    Write a professional cover letter for the following position. \
+    Use the provided resume excerpts and tailor the letter to the job description keywords.
+
+    Company: #{application["company"]}
+    Position: #{application["role_title"]}
+    Coverage Score: #{coverage_pct(composed["coverage_score"])}%
+
+    Key Job Requirements (tags): #{Enum.join(jd_tags, ", ")}
+
+    Relevant Resume Bullets:
+    #{bullets_text}
+
+    Relevant Skills: #{skills_text}
+
+    Resume Summary: #{composed["summary"]}
+
+    Write a compelling cover letter in markdown format. Return only the markdown content, no code blocks.
+
+    IMPORTANT: End with this exact signature format:
+    ---
+
+    Sincerely,
+
+    *[Your Name]*
+    [Your Email] | [Your Phone] | [Your LinkedIn / Portfolio]
+    """
+  end
+
+  defp skill_name(%{"name" => name}) when is_binary(name), do: name
+  defp skill_name(name) when is_binary(name), do: name
+  defp skill_name(_), do: ""
 
   @doc false
   # Public so the shape can be tested without an LLM round trip. The composer
