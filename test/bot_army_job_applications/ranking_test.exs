@@ -7,7 +7,7 @@ defmodule BotArmyJobApplications.RankingTest do
   describe "score/1" do
     test "perfect application scores close to 1.0" do
       app = %{
-        "coverage_score" => 0.95,
+        "fit_score" => 9.5,
         "state" => "ready_to_submit",
         "salary_range" => %{"min" => 150_000, "max" => 200_000},
         "jd_tags" => %{
@@ -24,7 +24,7 @@ defmodule BotArmyJobApplications.RankingTest do
 
     test "poor application scores low" do
       app = %{
-        "coverage_score" => 0.2,
+        "fit_score" => 2,
         "state" => "rejected",
         "salary_range" => %{"min" => 50_000, "max" => 60_000},
         "jd_tags" => %{}
@@ -34,7 +34,7 @@ defmodule BotArmyJobApplications.RankingTest do
       assert score < 0.4
     end
 
-    test "handles missing coverage_score (defaults to 0.5)" do
+    test "handles a missing fit_score (unmeasured, not the midpoint)" do
       app = %{
         "state" => "identified",
         "salary_range" => %{"min" => 100_000, "max" => 120_000},
@@ -53,16 +53,16 @@ defmodule BotArmyJobApplications.RankingTest do
       assert score > 0.0 and score <= 1.0
     end
 
-    test "clamps coverage_score to 0-1 range" do
+    test "clamps a fit above 10 or below 0" do
       app_high = %{
-        "coverage_score" => 1.5,
+        "fit_score" => 15,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => nil
       }
 
       app_low = %{
-        "coverage_score" => -0.5,
+        "fit_score" => -5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => nil
@@ -71,17 +71,16 @@ defmodule BotArmyJobApplications.RankingTest do
       score_high = Ranking.score(app_high)
       score_low = Ranking.score(app_low)
 
-      # Both should have coverage clamped; salary and tags are unmeasured here, so
-      # they take their weights with them.
+      # Salary and tags are unmeasured here, so they take their weights with them.
       assert score_high <= 1.0
       assert score_high > score_low
-      # coverage 0.0*0.4 + state 0.9*0.3 + role 0.5*0.1, over 0.8 known weight
+      # fit 0.0*0.4 + state 0.9*0.3 + role 0.5*0.1, over 0.8 known weight
       assert_in_delta score_low, 0.4, 0.001
     end
 
     test "state priority affects score significantly" do
       base_app = %{
-        "coverage_score" => 0.8,
+        "fit_score" => 8,
         "salary_range" => %{"min" => 120_000, "max" => 150_000},
         "jd_tags" => %{"seniority" => "mid"}
       }
@@ -105,7 +104,7 @@ defmodule BotArmyJobApplications.RankingTest do
     # to the neutral 0.5 and the 10% component was a constant — the ranking page
     # could not tell a staff role from an internship by tags.
     test "a list of tags carrying a seniority word is read" do
-      base = %{"coverage_score" => 0.5, "state" => "identified", "salary_range" => nil}
+      base = %{"fit_score" => 5, "state" => "identified", "salary_range" => nil}
 
       staff = Ranking.score(Map.merge(base, %{"jd_tags" => ["Staff", "Kubernetes", "Go"]}))
       plain = Ranking.score(Map.merge(base, %{"jd_tags" => ["Kubernetes", "Go"]}))
@@ -115,7 +114,7 @@ defmodule BotArmyJobApplications.RankingTest do
     end
 
     test "the title answers when there are no tags at all" do
-      base = %{"coverage_score" => 0.5, "state" => "identified", "salary_range" => nil}
+      base = %{"fit_score" => 5, "state" => "identified", "salary_range" => nil}
 
       titled =
         Ranking.score(Map.merge(base, %{"jd_tags" => nil, "role_title" => "Principal Engineer"}))
@@ -127,7 +126,7 @@ defmodule BotArmyJobApplications.RankingTest do
 
     test "a shape nobody writes still scores" do
       app = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => 42
@@ -142,21 +141,21 @@ defmodule BotArmyJobApplications.RankingTest do
       apps = [
         %{
           "id" => "1",
-          "coverage_score" => 0.5,
+          "fit_score" => 5,
           "state" => "identified",
           "salary_range" => nil,
           "jd_tags" => nil
         },
         %{
           "id" => "2",
-          "coverage_score" => 0.9,
+          "fit_score" => 9,
           "state" => "ready_to_submit",
           "salary_range" => %{"min" => 150_000, "max" => 200_000},
           "jd_tags" => %{"seniority" => "senior"}
         },
         %{
           "id" => "3",
-          "coverage_score" => 0.7,
+          "fit_score" => 7,
           "state" => "submitted",
           "salary_range" => %{"min" => 100_000, "max" => 120_000},
           "jd_tags" => nil
@@ -182,7 +181,7 @@ defmodule BotArmyJobApplications.RankingTest do
     test "returns tuples of {application, score}" do
       apps = [
         %{
-          "coverage_score" => 0.7,
+          "fit_score" => 7,
           "state" => "identified",
           "salary_range" => nil,
           "jd_tags" => nil
@@ -205,7 +204,7 @@ defmodule BotArmyJobApplications.RankingTest do
         Enum.map(1..10, fn i ->
           %{
             "id" => to_string(i),
-            "coverage_score" => i / 10,
+            "fit_score" => i,
             "state" => "identified",
             "salary_range" => nil,
             "jd_tags" => nil
@@ -217,20 +216,20 @@ defmodule BotArmyJobApplications.RankingTest do
       assert length(top_3) == 3
       # Top 3 should be highest scores
       {app1, _} = hd(top_3)
-      # Highest coverage_score (1.0)
+      # Highest fit (10)
       assert app1["id"] == "10"
     end
 
     test "handles N larger than list size" do
       apps = [
         %{
-          "coverage_score" => 0.8,
+          "fit_score" => 8,
           "state" => "identified",
           "salary_range" => nil,
           "jd_tags" => nil
         },
         %{
-          "coverage_score" => 0.5,
+          "fit_score" => 5,
           "state" => "identified",
           "salary_range" => nil,
           "jd_tags" => nil
@@ -245,7 +244,7 @@ defmodule BotArmyJobApplications.RankingTest do
     test "handles N = 0" do
       apps = [
         %{
-          "coverage_score" => 0.8,
+          "fit_score" => 8,
           "state" => "identified",
           "salary_range" => nil,
           "jd_tags" => nil
@@ -262,19 +261,19 @@ defmodule BotArmyJobApplications.RankingTest do
     test "groups applications into high/medium/low tiers" do
       apps = [
         %{
-          "coverage_score" => 0.95,
+          "fit_score" => 9.5,
           "state" => "ready_to_submit",
           "salary_range" => %{"min" => 150_000, "max" => 200_000},
           "jd_tags" => %{"seniority" => "senior"}
         },
         %{
-          "coverage_score" => 0.60,
+          "fit_score" => 6,
           "state" => "submitted",
           "salary_range" => %{"min" => 100_000, "max" => 120_000},
           "jd_tags" => %{}
         },
         %{
-          "coverage_score" => 0.2,
+          "fit_score" => 2,
           "state" => "rejected",
           "salary_range" => %{"min" => 50_000, "max" => 60_000},
           "jd_tags" => %{}
@@ -301,7 +300,7 @@ defmodule BotArmyJobApplications.RankingTest do
     test "returns three-tuple regardless of tier population" do
       apps = [
         %{
-          "coverage_score" => 0.5,
+          "fit_score" => 5,
           "state" => "identified",
           "salary_range" => nil,
           "jd_tags" => nil
@@ -316,40 +315,43 @@ defmodule BotArmyJobApplications.RankingTest do
     end
   end
 
-  describe "coverage scoring" do
-    test "accepts float coverage scores" do
+  describe "fit in the composite" do
+    test "fit is the radar's 0-10 score, scaled to 0-1" do
       app = %{
-        "coverage_score" => 0.75,
+        "fit_score" => 7.5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => nil
       }
 
       score = Ranking.score(app)
-      # Coverage score is 40% of total weight with 0.75 value
-      # 0.75 * 0.40 = 0.30
-      assert score >= 0.3
+      # fit 0.75*0.40 + state 0.9*0.30 + role 0.5*0.10 = 0.62, over 0.80 known weight
+      assert_in_delta score, 0.775, 0.001
     end
 
-    test "accepts integer coverage scores (0-100)" do
-      app = %{
-        # 80%
-        "coverage_score" => 80,
-        "state" => "identified",
-        "salary_range" => nil,
-        "jd_tags" => nil
-      }
+    test "coverage alone does not move the score" do
+      # Coverage measures the generated resume, not the opportunity. It was 40% of
+      # this composite until 0.2.141, which ranked a written resume below an absent
+      # one: 0.62 for four applications with no artifacts, 0.54 for the one whose
+      # resume had been written for the job.
+      base = %{"state" => "identified", "salary_range" => nil, "jd_tags" => nil}
 
-      score = Ranking.score(app)
-      # 80 -> 0.8, should contribute 0.32 (0.8 * 0.40)
-      assert score >= 0.30
+      assert Ranking.score(Map.put(base, "coverage_score", 0.19)) ==
+               Ranking.score(Map.put(base, "coverage_score", 0.95))
+    end
+
+    test "a listing nobody scored leaves the component out" do
+      app = %{"state" => "identified", "salary_range" => nil, "jd_tags" => nil}
+
+      # state 0.9*0.30 + role 0.5*0.10, over 0.40 known weight
+      assert_in_delta Ranking.score(app), 0.8, 0.001
     end
   end
 
   describe "salary scoring" do
     test "high salary range (150k+, 200k+) scores 1.0" do
       app = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => %{"min" => 150_000, "max" => 200_000},
         "jd_tags" => nil
@@ -363,14 +365,14 @@ defmodule BotArmyJobApplications.RankingTest do
 
     test "low salary range (50k, 60k) scores lower than high salary" do
       app_low_salary = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => %{"min" => 50_000, "max" => 60_000},
         "jd_tags" => nil
       }
 
       app_high_salary = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => %{"min" => 150_000, "max" => 200_000},
         "jd_tags" => nil
@@ -385,7 +387,7 @@ defmodule BotArmyJobApplications.RankingTest do
 
     test "missing min salary scores based on max" do
       app_only_max = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => %{"max" => 200_000},
         "jd_tags" => nil
@@ -398,7 +400,7 @@ defmodule BotArmyJobApplications.RankingTest do
 
     test "an unmeasured component takes its weight with it" do
       app = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => nil
@@ -414,14 +416,14 @@ defmodule BotArmyJobApplications.RankingTest do
   describe "role seniority scoring" do
     test "senior level scores higher than junior" do
       app_senior = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => %{"seniority" => "senior"}
       }
 
       app_junior = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => %{"seniority" => "junior"}
@@ -435,14 +437,14 @@ defmodule BotArmyJobApplications.RankingTest do
 
     test "lead/staff level scores highest" do
       app_lead = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => %{"seniority" => "lead"}
       }
 
       app_entry = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => %{"seniority" => "entry"}
@@ -458,14 +460,14 @@ defmodule BotArmyJobApplications.RankingTest do
   describe "specificity scoring" do
     test "more technologies increase score" do
       app_generic = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => %{"technologies" => []}
       }
 
       app_specific = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "state" => "identified",
         "salary_range" => nil,
         "jd_tags" => %{
@@ -484,7 +486,7 @@ defmodule BotArmyJobApplications.RankingTest do
   describe "state priority" do
     test "ready_to_submit state has highest priority" do
       base = %{
-        "coverage_score" => 0.5,
+        "fit_score" => 5,
         "salary_range" => nil,
         "jd_tags" => nil
       }

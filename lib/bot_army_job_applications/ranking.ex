@@ -3,16 +3,29 @@ defmodule BotArmyJobApplications.Ranking do
   Job application ranking and scoring algorithm.
 
   Ranks applications by composite score considering:
-  - Coverage score (resume match to JD): 40%
+  - Fit (the radar's 0-10 posting-vs-profile score): 40%
   - State priority (actionable now): 30%
   - Salary range alignment: 20%
   - Role seniority match: 10%
 
-  A component the application has not been measured on yet is **excluded and the
-  rest renormalised**, not defaulted to the midpoint. Defaulting punished work:
-  an application with no artifacts scored coverage 0.5 (neutral), while the same
-  application after generating them scored its real 0.19 — so pressing Generate
-  moved it *down* the ranking. Unknown is not above measured; unknown is unknown.
+  ## Why fit and not coverage
+
+  Coverage scores how completely the *generated resume* names the posting's
+  extracted keyword list, out of ~39 tags a model pulled from prose. A resume
+  that names "Kubernetes" eleven times still scores low, because the tag list
+  contains phrases no resume states verbatim ("10+ Years Experience", "NCCL").
+  Its distribution sits far below the other components, so mixing it in made work
+  look like a regression: on 0.2.140 four applications with no artifacts scored
+  0.62 while the one whose resume had been written for the job scored 0.54.
+  Coverage answers "is my artifact complete", which is not "which application
+  should I work on next".
+
+  Fit answers the latter, on the same arithmetic that ranks the radar, so a
+  number called fit means one thing across both pages.
+
+  A component the application has not been measured on is **excluded and the
+  rest renormalised**, not defaulted to the midpoint: unknown is not better than
+  measured.
 
   ## Usage
 
@@ -52,7 +65,7 @@ defmodule BotArmyJobApplications.Ranking do
 
   # Weights for scoring factors
   @weights %{
-    coverage_score: 0.40,
+    fit: 0.40,
     state_priority: 0.30,
     salary_alignment: 0.20,
     role_match: 0.10
@@ -64,7 +77,7 @@ defmodule BotArmyJobApplications.Ranking do
   @spec score(application()) :: score()
   def score(application) when is_map(application) do
     components = [
-      {@weights.coverage_score, score_coverage(application)},
+      {@weights.fit, score_fit(application)},
       {@weights.state_priority, score_state(application)},
       {@weights.salary_alignment, score_salary(application)},
       {@weights.role_match, score_role(application)}
@@ -135,12 +148,11 @@ defmodule BotArmyJobApplications.Ranking do
   # Scoring Functions
   # ============================================================================
 
-  # Coverage score: resume match to JD (0-1), `nil` until artifacts exist.
-  defp score_coverage(application) do
-    case Map.get(application, "coverage_score") do
-      nil -> nil
-      score when is_float(score) -> score |> min(1.0) |> max(0.0)
-      score when is_integer(score) -> (score / 100) |> min(1.0) |> max(0.0)
+  # The radar's 0-10 fit, as 0-1. `nil` when the posting has not been scored
+  # against the resume profile yet (no profile, or `make radar-rescore` owed).
+  defp score_fit(application) do
+    case Map.get(application, "fit_score") do
+      score when is_number(score) -> score |> min(10) |> max(0) |> Kernel./(10)
       _ -> nil
     end
   end

@@ -10,7 +10,7 @@ defmodule BotArmyJobApplications.Handlers.RankingHandler do
 
   require Logger
 
-  alias BotArmyJobApplications.{ApplicationStore, Ranking, NATS.Publisher}
+  alias BotArmyJobApplications.{ApplicationStore, ListingStore, Ranking, NATS.Publisher}
 
   @doc """
   Handle ranking request.
@@ -84,9 +84,10 @@ defmodule BotArmyJobApplications.Handlers.RankingHandler do
     # `Ranking.rank/1` raised `ArgumentError: not a list`, the rescue turned it
     # into `{:error, reason}`, and the operator got `job.error` for a page whose
     # whole job is to show numbers — "Failed to rank applications" on every press.
-    with {:ok, applications} <- applications(tenant_id) do
-      total = length(applications)
-      ranked = Ranking.rank(applications)
+    with {:ok, applications} <- applications(tenant_id),
+         {:ok, with_fit} <- attach_fit(applications, tenant_id) do
+      total = length(with_fit)
+      ranked = Ranking.rank(with_fit)
 
       filtered = apply_tier_filter(ranked, tier_filter)
       result = apply_limit(filtered, limit)
@@ -99,18 +100,49 @@ defmodule BotArmyJobApplications.Handlers.RankingHandler do
       {:error, reason}
   end
 
-  defp applications(tenant_id), do: store_applications(ApplicationStore.list(tenant_id))
+  defp applications(tenant_id), do: store_rows(ApplicationStore.list(tenant_id))
+
+  # Fit lives on the listing and the application points at it. The radar's own
+  # number travels with the row so `fit` means the same thing on both pages; a
+  # listing that was never scored stays missing, and Ranking renormalises.
+  defp attach_fit(applications, tenant_id) do
+    with {:ok, listings} <- store_rows(ListingStore.list(tenant_id)) do
+      fits =
+        for listing <- listings,
+            id = listing["id"],
+            is_binary(id),
+            is_number(listing["fit_score"]),
+            into: %{},
+            do: {id, listing["fit_score"]}
+
+      {:ok, Enum.map(applications, &put_fit(&1, fits))}
+    end
+  end
+
+  @doc false
+  def put_fit(application, fits) do
+    case Map.get(application, "listing_id") do
+      nil ->
+        application
+
+      listing_id ->
+        case Map.fetch(fits, to_string(listing_id)) do
+          {:ok, fit} -> Map.put(application, "fit_score", fit)
+          :error -> application
+        end
+    end
+  end
 
   @doc false
   # The store's reply is a shape, and a store that answers the list itself is not a
   # store that failed: accept both, and say which shape was unexpected if it is
   # neither. Public so the shapes can be pinned without a GenServer.
-  def store_applications({:ok, applications}) when is_list(applications),
+  def store_rows({:ok, applications}) when is_list(applications),
     do: {:ok, applications}
 
-  def store_applications(applications) when is_list(applications), do: {:ok, applications}
-  def store_applications({:error, reason}), do: {:error, reason}
-  def store_applications(other), do: {:error, {:unexpected_store_reply, other}}
+  def store_rows(applications) when is_list(applications), do: {:ok, applications}
+  def store_rows({:error, reason}), do: {:error, reason}
+  def store_rows(other), do: {:error, {:unexpected_store_reply, other}}
 
   defp apply_tier_filter(ranked, "high") do
     Enum.filter(ranked, fn {_, score} -> score >= 0.75 end)
@@ -140,6 +172,7 @@ defmodule BotArmyJobApplications.Handlers.RankingHandler do
         "role_title" => app["role_title"],
         "score" => Float.round(score, 3),
         "state" => app["state"],
+        "fit_score" => app["fit_score"],
         "coverage_score" => app["coverage_score"],
         "salary_range" => app["salary_range"]
       }
