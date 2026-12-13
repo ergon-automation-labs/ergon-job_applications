@@ -143,7 +143,7 @@ defmodule BotArmyJobApplications.ResumeStore do
 
               create_roles_and_bullets!(resume_id, parsed_data, tenant_id, user_id)
               create_skills!(resume_id, parsed_data, tenant_id, user_id)
-              {:ok, db_resume}
+              db_resume
 
             {:error, changeset} ->
               Repo.rollback(changeset)
