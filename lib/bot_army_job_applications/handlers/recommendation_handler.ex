@@ -411,8 +411,15 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   re-translates listings that already have one. Answers how many were attempted.
   """
   def fit_backfill(tenant_id, limit, force?) do
-    stored_listings = listing_store().list(tenant_id, limit: limit)
+    case listing_store().list(tenant_id, limit: limit) do
+      {:ok, stored_listings} -> backfill_listings(stored_listings, tenant_id, force?)
+      {:error, reason} ->
+        Logger.warning("Fit backfill could not list: #{inspect(reason)}")
+        0
+    end
+  end
 
+  defp backfill_listings(stored_listings, tenant_id, force?) do
     candidates =
       Enum.filter(stored_listings, fn listing ->
         stored = stored_translation(tenant_id, listing["id"])
