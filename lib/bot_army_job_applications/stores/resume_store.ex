@@ -155,7 +155,11 @@ defmodule BotArmyJobApplications.ResumeStore do
 
     case result do
       {:ok, db_resume} ->
-        resume = schema_to_map(db_resume)
+        # Hydrated, so the reply carries the roles, bullets and skills that were
+        # just written. `schema_to_map/1` is only the row; a caller that stored a
+        # resume and got back a map with no `roles` key cannot tell a role-less
+        # resume from a failed parse.
+        resume = hydrate_resume(resume_id, schema_to_map(db_resume))
         new_state = Map.put(state, resume_id, resume)
         Logger.info("Created resume from parsed data: #{resume_id}")
         {:reply, {:ok, resume}, new_state}
@@ -262,7 +266,7 @@ defmodule BotArmyJobApplications.ResumeStore do
                    end
                  end) do
               {:ok, updated_db_resume} ->
-                updated_resume = schema_to_map(updated_db_resume)
+                updated_resume = hydrate_resume(resume_id, schema_to_map(updated_db_resume))
                 new_state = Map.put(state, resume_id, updated_resume)
                 Logger.info("Replaced full resume in database: #{resume_id}")
                 {:reply, {:ok, updated_resume}, new_state}

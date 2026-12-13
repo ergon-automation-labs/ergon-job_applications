@@ -32,6 +32,15 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
       send(:persistent_term.get({__MODULE__, :test_pid}, self()), {:stored, payload, metadata})
       {:ok, Map.put(payload, "id", "new-resume-id")}
     end
+
+    def replace_full(tenant_id, resume_id, payload) do
+      send(
+        :persistent_term.get({__MODULE__, :test_pid}, self()),
+        {:replaced, tenant_id, resume_id, payload}
+      )
+
+      {:ok, Map.put(payload, "id", resume_id)}
+    end
   end
 
   # The real llm answer, captured from `llm.request.chat`: a flat map with
@@ -144,6 +153,59 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
                %{"para_path" => @path, "tenant_id" => @tenant},
                nil
              )
+  end
+
+  test "the bullets the model returns are what gets stored, not just titles" do
+    parsed = %{
+      @parsed
+      | "roles" => [
+          %{
+            "title" => "SRE",
+            "company" => "CoreWeave",
+            "bullets" => [
+              %{"text" => "**K8s**: ran the fleet"},
+              "- **On-call**: halved MTTR"
+            ]
+          }
+        ]
+    }
+
+    :persistent_term.put({Asker, :reply}, {:ok, %{"content" => Jason.encode!(parsed)}})
+
+    assert %{"ok" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, _metadata}
+    assert [%{"bullets" => bullets}] = payload["roles"]
+    assert bullets == ["**K8s**: ran the fleet", "- **On-call**: halved MTTR"]
+  end
+
+  test "a role with no bullets is stored with an empty list, not a missing key" do
+    assert %{"ok" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, _metadata}
+    assert Enum.all?(payload["roles"], &Map.has_key?(&1, "bullets"))
+  end
+
+  test "force re-reads an imported path and replaces the parsed derivative" do
+    :persistent_term.put({Store, :list}, {:ok, [%{"id" => "kept", "source_file_path" => @path}]})
+
+    assert %{"ok" => true, "resume_id" => "kept", "replaced" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant, "force" => true},
+               nil
+             )
+
+    assert_received {:replaced, @tenant, "kept", payload}
+    assert [_role] = payload["roles"]
+    refute_received {:stored, _, _}
   end
 
   describe "extract_json_from_response/1" do

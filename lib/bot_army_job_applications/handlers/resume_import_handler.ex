@@ -135,13 +135,33 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
   defp parse_resume(resume_text, _nats_conn) do
     Logger.info("[ResumeImportHandler] parse_resume starting")
 
+    # The prompt asks for the bullets because that is where a resume's substance
+    # lives. Without them the store wrote one empty ResumeRole per job title, the
+    # artifact composer had nothing to select from, and every tailored resume came
+    # out as a list of headings — 375 characters of skeleton for a 6146-character
+    # source. Nothing downstream was broken; the parser was never asked.
     system_prompt = """
     You are a resume parser. Extract the candidate's information and return ONLY valid JSON with this structure:
     {
       "identity": {"name": "string", "summary": "string"},
-      "roles": [{"title": "string", "company": "string"}],
+      "roles": [{
+        "title": "string",
+        "company": "string",
+        "start_date": "string|null",
+        "end_date": "string|null",
+        "bullets": ["string"]
+      }],
       "skills": [{"name": "string"}]
     }
+
+    Rules:
+    - `bullets` holds every bullet point written under that role, one string per
+      bullet, with the leading `-` removed. Copy them, do not summarise, do not
+      merge two bullets into one, and do not invent a bullet that is not in the
+      text. Keep any bold lead-in (e.g. `**Distributed Agent Runtime**: ...`).
+    - A role with no bullets gets `"bullets": []`.
+    - `start_date` and `end_date` come from the dates as written (e.g. "2019 – 2026");
+      use null where the text has none.
     """
 
     Logger.debug("[ResumeImportHandler] parse_resume: calling query_llm")
@@ -283,13 +303,42 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
     with true <- is_map(parsed["identity"]),
          true <- is_list(parsed["roles"]),
          true <- is_list(parsed["skills"]) do
-      {:ok, parsed}
+      {:ok, normalize_roles(parsed)}
     else
       _ -> {:error, "missing required fields"}
     end
   end
 
   defp validate_structure(_), do: {:error, "invalid parsed structure"}
+
+  # A model asked for `"bullets": ["string"]` sometimes answers
+  # `[{"text": "..."}]` instead. Both mean the same thing to the store, and the
+  # cost of being wrong here is every bullet silently dropped again.
+  defp normalize_roles(parsed) do
+    roles =
+      Enum.map(parsed["roles"], fn
+        role when is_map(role) ->
+          Map.put(role, "bullets", normalize_bullets(role["bullets"]))
+
+        other ->
+          %{"title" => to_string(other), "company" => "", "bullets" => []}
+      end)
+
+    Map.put(parsed, "roles", roles)
+  end
+
+  defp normalize_bullets(bullets) when is_list(bullets) do
+    bullets
+    |> Enum.map(fn
+      text when is_binary(text) -> text
+      %{"text" => text} when is_binary(text) -> text
+      %{"bullet" => text} when is_binary(text) -> text
+      _ -> nil
+    end)
+    |> Enum.reject(&(is_nil(&1) or String.trim(&1) == ""))
+  end
+
+  defp normalize_bullets(_), do: []
 
   @doc """
   Import a resume whose text is in the PARA vault.
@@ -315,16 +364,24 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
       true ->
         case imported_resume(tenant_id, para_path) do
           {:ok, existing} ->
-            Logger.info(
-              "[ResumeImportHandler] #{para_path} already imported as #{existing["id"]}"
-            )
+            # `force` exists because the stored resume is a parsed *derivative*:
+            # a parser that dropped the bullets cannot be fixed by editing code
+            # alone — every row it wrote needs re-reading from the vault. Same
+            # path, same vault text, replace the derivative in place.
+            if force?(payload) do
+              reparse_into(tenant_id, para_path, existing)
+            else
+              Logger.info(
+                "[ResumeImportHandler] #{para_path} already imported as #{existing["id"]}"
+              )
 
-            %{
-              "ok" => true,
-              "resume_id" => existing["id"],
-              "para_path" => para_path,
-              "skipped" => true
-            }
+              %{
+                "ok" => true,
+                "resume_id" => existing["id"],
+                "para_path" => para_path,
+                "skipped" => true
+              }
+            end
 
           :missing ->
             with {:ok, text} <- read_para(para_path),
@@ -363,6 +420,43 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
                 }
             end
         end
+    end
+  end
+
+  defp force?(payload), do: payload["force"] in [true, "true"]
+
+  defp reparse_into(tenant_id, para_path, existing) do
+    with {:ok, text} <- read_para(para_path),
+         {:ok, parsed} <- parse_resume(text, nil) do
+      payload = %{
+        "identity" => parsed["identity"],
+        "roles" => parsed["roles"],
+        "skills" => parsed["skills"]
+      }
+
+      case resume_store().replace_full(tenant_id, existing["id"], payload) do
+        {:ok, resume} ->
+          Logger.info("[ResumeImportHandler] re-imported #{para_path} into #{existing["id"]}")
+
+          %{
+            "ok" => true,
+            "resume_id" => resume["id"],
+            "para_path" => para_path,
+            "replaced" => true,
+            "roles" => resume["roles"],
+            "skills" => resume["skills"]
+          }
+
+        {:error, reason} ->
+          Logger.error("[ResumeImportHandler] replace_full failed: #{inspect(reason)}")
+          %{"ok" => false, "error" => reason_text(reason), "stage" => "storage"}
+      end
+    else
+      {:error, reason, stage} ->
+        %{"ok" => false, "error" => reason_text(reason), "stage" => stage}
+
+      {:error, reason} ->
+        %{"ok" => false, "error" => reason_text(reason), "stage" => "vault"}
     end
   end
 
