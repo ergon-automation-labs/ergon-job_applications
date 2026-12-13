@@ -40,6 +40,10 @@ defmodule Mix.Tasks.JobApplications.ApplyFromListing do
 
           listing ->
             payload = %{
+              # Same NOT NULL column the surface's create path forgot; this task
+              # is single-tenant and there is exactly one operator.
+              "tenant_id" => BotArmyLibraryCore.Tenant.default_tenant_id(),
+              "user_id" => BotArmyLibraryCore.Tenant.default_user_id(),
               "company" => listing.company,
               "role_title" => listing.role_title,
               "jd_text" => listing.jd_text,
@@ -51,7 +55,10 @@ defmodule Mix.Tasks.JobApplications.ApplyFromListing do
                 %{
                   "from_state" => nil,
                   "to_state" => "identified",
-                  "transitioned_at" => NaiveDateTime.utc_now() |> NaiveDateTime.truncate(:second) |> BotArmyLibraryRuntime.Timestamp.utc_iso8601(),
+                  "transitioned_at" =>
+                    NaiveDateTime.utc_now()
+                    |> NaiveDateTime.truncate(:second)
+                    |> BotArmyLibraryRuntime.Timestamp.utc_iso8601(),
                   "metadata" => %{"reason" => "apply_from_listing"}
                 }
               ]
@@ -61,7 +68,10 @@ defmodule Mix.Tasks.JobApplications.ApplyFromListing do
               {:ok, application} ->
                 BotArmyJobApplications.ApplicationSupervisor.start_child(application["id"])
                 IO.puts("Created application #{application["id"]} from listing #{listing_id}.")
-                IO.puts("Trigger artifacts with: job.application.artifact.request payload application_id=#{application["id"]} resume_id=<your_resume_id>")
+
+                IO.puts(
+                  "Trigger artifacts with: job.application.artifact.request payload application_id=#{application["id"]} resume_id=<your_resume_id>"
+                )
 
               {:error, reason} ->
                 Mix.raise("Failed to create application: #{inspect(reason)}")
@@ -71,6 +81,10 @@ defmodule Mix.Tasks.JobApplications.ApplyFromListing do
   end
 
   defp application_store do
-    Application.get_env(:bot_army_job_applications, :application_store, BotArmyJobApplications.ApplicationStore)
+    Application.get_env(
+      :bot_army_job_applications,
+      :application_store,
+      BotArmyJobApplications.ApplicationStore
+    )
   end
 end

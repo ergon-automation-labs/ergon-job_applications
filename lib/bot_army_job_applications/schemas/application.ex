@@ -10,23 +10,23 @@ defmodule BotArmyJobApplications.Schemas.Application do
   @foreign_key_type Ecto.UUID
 
   schema "applications" do
-    field :listing_id, :string
-    field :company, :string
-    field :role_title, :string
-    field :jd_url, :string
-    field :jd_text, :string
-    field :jd_tags, :map
-    field :coverage_score, :float
-    field :salary_range, :map
-    field :strategy, :string
-    field :state, :string
-    field :history, {:array, :map}
-    field :pending_signal, :map
-    field :next_action, :string
-    field :artifacts, :map
+    field(:listing_id, :string)
+    field(:company, :string)
+    field(:role_title, :string)
+    field(:jd_url, :string)
+    field(:jd_text, :string)
+    field(:jd_tags, :map)
+    field(:coverage_score, :float)
+    field(:salary_range, :map)
+    field(:strategy, :string)
+    field(:state, :string)
+    field(:history, {:array, :map})
+    field(:pending_signal, :map)
+    field(:next_action, :string)
+    field(:artifacts, :map)
 
-    field :tenant_id, :binary_id
-    field :user_id, :binary_id
+    field(:tenant_id, :binary_id)
+    field(:user_id, :binary_id)
     timestamps()
   end
 
@@ -47,7 +47,12 @@ defmodule BotArmyJobApplications.Schemas.Application do
       :history,
       :pending_signal,
       :next_action,
-      :artifacts
+      :artifacts,
+      # NOT NULL columns. `validate_required` names `tenant_id`, but a field the
+      # cast list omits is dropped before validation sees it — so every create
+      # failed with "can't be blank" no matter what the caller sent.
+      :tenant_id,
+      :user_id
     ])
     |> validate_required([:company, :role_title, :state, :tenant_id])
   end

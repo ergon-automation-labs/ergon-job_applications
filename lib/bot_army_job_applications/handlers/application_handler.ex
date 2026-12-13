@@ -35,6 +35,17 @@ defmodule BotArmyJobApplications.Handlers.ApplicationHandler do
     )
   end
 
+  # A seam like the two above: the supervisor is not started in :test, and a
+  # create test should prove the payload it hands the store, not boot a real
+  # per-application process.
+  defp supervisor do
+    Application.get_env(
+      :bot_army_job_applications,
+      :application_supervisor,
+      ApplicationSupervisor
+    )
+  end
+
   @doc """
   Handle application creation.
 
@@ -60,7 +71,7 @@ defmodule BotArmyJobApplications.Handlers.ApplicationHandler do
         case create_application(stamped_payload) do
           {:ok, application} ->
             # Start ApplicationServer for this application
-            ApplicationSupervisor.start_child(application["id"])
+            supervisor().start_child(application["id"])
 
             Logger.info("Application created: #{application["id"]}, event_id: #{event_id}")
             publish_application_created(application, event_id)
@@ -326,8 +337,16 @@ defmodule BotArmyJobApplications.Handlers.ApplicationHandler do
     end
   end
 
+  # `applications.tenant_id` is NOT NULL, and the store casts it straight from
+  # the payload — so a create that forgets it fails validation with
+  # `tenant_id: can't be blank`, which is what every create from the surface did
+  # until 0.2.124. The handler already resolves the tenant from the envelope
+  # (`Tenant.extract_context/1`, defaulting to the single-tenant UUID); it just
+  # never passed it on.
   defp create_application(payload) do
     application_store().create(%{
+      "tenant_id" => payload["tenant_id"],
+      "user_id" => Map.get(payload, "user_id"),
       "company" => payload["company"],
       "role_title" => payload["role_title"],
       "listing_id" => Map.get(payload, "listing_id"),
