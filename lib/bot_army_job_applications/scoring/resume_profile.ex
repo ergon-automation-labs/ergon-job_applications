@@ -27,8 +27,11 @@ defmodule BotArmyJobApplications.Scoring.ResumeProfile do
   @retry_ms 5 * 60 * 1000
   @call_timeout 5_000
 
+  # Only paths that exist in the vault. `abby_malson_agentic_ai_resume.md` was
+  # listed here and is not in `projects/Job_Search`, so every profile load logged
+  # a failed read for a file nobody had; a default list states what the vault
+  # holds. `RESUME_PARA_PATHS` overrides this without a release.
   @default_paths [
-    "projects/Job_Search/abby_malson_agentic_ai_resume.md",
     "projects/Job_Search/abby_malson_resume.md",
     "projects/Job_Search/abby malson resume forward deployed.md"
   ]
