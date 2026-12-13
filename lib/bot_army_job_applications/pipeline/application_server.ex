@@ -43,9 +43,8 @@ defmodule BotArmyJobApplications.ApplicationServer do
   Transition the application to a new state.
   """
   def transition(application_id, to_state, metadata \\ %{}) do
-    case Registry.lookup(BotArmyJobApplications.ApplicationRegistry, application_id) do
-      [] -> {:error, :not_found}
-      [{pid, _}] -> GenServer.call(pid, {:transition, to_state, metadata})
+    with {:ok, pid} <- pid_for(application_id) do
+      GenServer.call(pid, {:transition, to_state, metadata})
     end
   end
 
@@ -53,9 +52,8 @@ defmodule BotArmyJobApplications.ApplicationServer do
   Get the current application state.
   """
   def get(application_id) do
-    case Registry.lookup(BotArmyJobApplications.ApplicationRegistry, application_id) do
-      [] -> {:error, :not_found}
-      [{pid, _}] -> GenServer.call(pid, :get)
+    with {:ok, pid} <- pid_for(application_id) do
+      GenServer.call(pid, :get)
     end
   end
 
@@ -63,9 +61,8 @@ defmodule BotArmyJobApplications.ApplicationServer do
   Set a pending signal (e.g., waiting for LLM response).
   """
   def set_pending_signal(application_id, signal) do
-    case Registry.lookup(BotArmyJobApplications.ApplicationRegistry, application_id) do
-      [] -> {:error, :not_found}
-      [{pid, _}] -> GenServer.call(pid, {:set_pending_signal, signal})
+    with {:ok, pid} <- pid_for(application_id) do
+      GenServer.call(pid, {:set_pending_signal, signal})
     end
   end
 
@@ -73,9 +70,8 @@ defmodule BotArmyJobApplications.ApplicationServer do
   Clear the pending signal.
   """
   def clear_pending_signal(application_id) do
-    case Registry.lookup(BotArmyJobApplications.ApplicationRegistry, application_id) do
-      [] -> {:error, :not_found}
-      [{pid, _}] -> GenServer.call(pid, :clear_pending_signal)
+    with {:ok, pid} <- pid_for(application_id) do
+      GenServer.call(pid, :clear_pending_signal)
     end
   end
 
@@ -83,10 +79,72 @@ defmodule BotArmyJobApplications.ApplicationServer do
   Set artifacts (cover letter, resume).
   """
   def set_artifacts(application_id, artifacts) do
-    case Registry.lookup(BotArmyJobApplications.ApplicationRegistry, application_id) do
-      [] -> {:error, :not_found}
-      [{pid, _}] -> GenServer.call(pid, {:set_artifacts, artifacts})
+    with {:ok, pid} <- pid_for(application_id) do
+      GenServer.call(pid, {:set_artifacts, artifacts})
     end
+  end
+
+  # A missing ApplicationServer is not a missing application.
+  #
+  # `ApplicationSupervisor.init/1` hydrates one server per non-terminal row, but it
+  # gives up after 1.5s if the Repo is not up yet — and on a cold boot it usually is
+  # not. The supervisor then logs a warning and the supervisor keeps running with
+  # no children, so every application that existed before the restart answers
+  # `not_found` here. The operator's evidence for that was "Application not found"
+  # for a row `job.application.list` had just returned, and an artifact panel that
+  # spun forever because the error went to a subject the surface does not read.
+  #
+  # Starting the child on demand makes the boot race irrelevant: the row is the
+  # source of truth, and `init/1` re-reads it before serving anything.
+  defp pid_for(application_id) do
+    case lookup_pid(application_id) do
+      {:ok, pid} -> {:ok, pid}
+      :none -> ensure_server(application_id)
+    end
+  end
+
+  # The registry itself can be absent (supervision tree not up yet, or shutting
+  # down). That is "no server", not a crash in the caller.
+  defp lookup_pid(application_id) do
+    case Registry.lookup(BotArmyJobApplications.ApplicationRegistry, application_id) do
+      [{pid, _}] -> {:ok, pid}
+      [] -> :none
+    end
+  rescue
+    ArgumentError -> :none
+  end
+
+  defp ensure_server(application_id) do
+    with {:ok, _uuid} <- Ecto.UUID.cast(application_id),
+         %{} = _row <-
+           BotArmyJobApplications.Repo.get(
+             BotArmyJobApplications.Schemas.Application,
+             application_id
+           ),
+         true <- Process.whereis(BotArmyJobApplications.ApplicationSupervisor) != nil do
+      case BotArmyJobApplications.ApplicationSupervisor.start_child(application_id) do
+        {:ok, pid} ->
+          Logger.info("Started ApplicationServer on demand for #{application_id}")
+          {:ok, pid}
+
+        {:error, {:already_started, pid}} ->
+          {:ok, pid}
+
+        {:error, reason} ->
+          Logger.error(
+            "Could not start ApplicationServer for #{application_id}: #{inspect(reason)}"
+          )
+
+          {:error, :not_found}
+      end
+    else
+      _ -> {:error, :not_found}
+    end
+  rescue
+    e ->
+      # The Repo may still be starting; that is a "not yet", not a crash here.
+      Logger.error("Could not load application #{application_id}: #{inspect(e)}")
+      {:error, :not_found}
   end
 
   @impl true

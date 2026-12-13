@@ -19,8 +19,11 @@ defmodule BotArmyJobApplications.ApplicationSupervisor do
     Logger.info("ApplicationSupervisor starting")
 
     # Load all non-terminal applications from database with retries
-    # (Repo may not be fully initialized yet)
-    load_applications_with_retries(3)
+    # (Repo may not be fully initialized yet). This is an optimisation, not a
+    # correctness requirement: `ApplicationServer` starts a missing child on
+    # demand, so a hydration that gives up only costs the first request a
+    # slightly longer wait.
+    load_applications_with_retries(6)
 
     DynamicSupervisor.init(strategy: :one_for_one)
   end
@@ -53,8 +56,10 @@ defmodule BotArmyJobApplications.ApplicationSupervisor do
         Process.sleep(500)
         load_applications_with_retries(retries_left - 1)
       else
-        Logger.warning(
-          "Error loading applications from database on supervisor init: #{inspect(e)}"
+        Logger.error(
+          "Could not load applications at boot: #{inspect(e)}. " <>
+            "Existing applications have no ApplicationServer yet; each one is " <>
+            "started on demand the first time a request names it."
         )
       end
   end
