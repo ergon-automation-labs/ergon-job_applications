@@ -4,12 +4,25 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
   NATS endpoint: job.resume.import
 
-  Payload:
+  Payload, from a file on this node:
     {
       "file_path": "/path/to/resume.pdf",
       "tenant_id": "uuid",
       "user_id": "uuid" (optional)
     }
+
+  Payload, from the PARA vault:
+    {
+      "para_path": "projects/Job_Search/abby_malson_resume.md",
+      "tenant_id": "uuid",
+      "user_id": "uuid" (optional)
+    }
+
+  The vault form exists because the resumes the radar *scores against* live in
+  PARA and PARA is not on this node's disk (`Scoring.ParaReader` reads it over
+  `para.fs.read`). Without it the radar could rank a listing against a resume
+  the application surface then showed as "no resumes yet", and artifact
+  generation — which requires a `resume_id` — had nothing to point at.
 
   Returns:
     {
@@ -25,6 +38,11 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
   alias BotArmyJobApplications.TextExtractor
   alias BotArmyJobApplications.ResumeStore
+
+  def handle_import(%{"para_path" => path} = payload, nats_conn)
+      when is_binary(path) and path != "" do
+    handle_para_import(payload, nats_conn)
+  end
 
   def handle_import(payload, nats_conn) when is_map(payload) do
     Logger.info(
@@ -218,7 +236,128 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
   defp validate_structure(_), do: {:error, "invalid parsed structure"}
 
+  @doc """
+  Import a resume whose text is in the PARA vault.
+
+  Same parse and same store as a file import; only the source of the bytes
+  differs, because the vault is served over `para.fs.read` and never sits on
+  this node's disk. Idempotent on `para_path`: a second call returns the resume
+  that is already there instead of creating a duplicate the operator has to
+  clean up.
+  """
+  def handle_para_import(payload, nats_conn) when is_map(payload) do
+    para_path = payload["para_path"]
+    tenant_id = payload["tenant_id"]
+    user_id = payload["user_id"]
+
+    cond do
+      not is_binary(para_path) or para_path == "" ->
+        %{"ok" => false, "error" => "missing para_path", "stage" => "validation"}
+
+      not is_binary(tenant_id) or tenant_id == "" ->
+        %{"ok" => false, "error" => "missing tenant_id", "stage" => "validation"}
+
+      true ->
+        case imported_resume(tenant_id, para_path) do
+          {:ok, existing} ->
+            Logger.info(
+              "[ResumeImportHandler] #{para_path} already imported as #{existing["id"]}"
+            )
+
+            %{
+              "ok" => true,
+              "resume_id" => existing["id"],
+              "para_path" => para_path,
+              "skipped" => true
+            }
+
+          :missing ->
+            with {:ok, text} <- read_para(para_path),
+                 {:ok, parsed} <- parse_resume(text, nats_conn),
+                 {:ok, resume} <- store_resume(parsed, tenant_id, user_id, para_path) do
+              %{
+                "ok" => true,
+                "resume_id" => resume["id"],
+                "para_path" => para_path,
+                "identity" => resume["identity"],
+                "roles" => resume["roles"],
+                "skills" => resume["skills"]
+              }
+            else
+              {:error, reason, stage} ->
+                Logger.error(
+                  "[ResumeImportHandler] para import failed at #{stage}: #{inspect(reason)}"
+                )
+
+                %{
+                  "ok" => false,
+                  "error" => to_string(reason),
+                  "stage" => stage,
+                  "para_path" => para_path
+                }
+
+              {:error, reason} ->
+                Logger.error("[ResumeImportHandler] para import failed: #{inspect(reason)}")
+
+                %{
+                  "ok" => false,
+                  "error" => to_string(reason),
+                  "stage" => "vault",
+                  "para_path" => para_path
+                }
+            end
+        end
+    end
+  end
+
+  # Two seam points, both already used by the scorer: `:resume_reader` is the
+  # `read/1` module that talks to the vault (`Scoring.ParaReader` in production,
+  # a stub in tests) and `:resume_store` is the store the artifact handler also
+  # resolves through config.
+  defp para_reader do
+    Application.get_env(
+      :bot_army_job_applications,
+      :resume_reader,
+      BotArmyJobApplications.Scoring.ParaReader
+    )
+  end
+
+  defp resume_store do
+    Application.get_env(:bot_army_job_applications, :resume_store, ResumeStore)
+  end
+
+  defp read_para(para_path) do
+    case para_reader().read(para_path) do
+      {:ok, text} when is_binary(text) ->
+        if String.trim(text) == "" do
+          {:error, "vault file is empty", "vault"}
+        else
+          {:ok, text}
+        end
+
+      {:error, reason} ->
+        {:error, reason, "vault"}
+    end
+  end
+
+  defp imported_resume(tenant_id, para_path) do
+    case resume_store().list(tenant_id) do
+      {:ok, resumes} when is_list(resumes) ->
+        case Enum.find(resumes, &(&1["source_file_path"] == para_path)) do
+          nil -> :missing
+          resume -> {:ok, resume}
+        end
+
+      _ ->
+        :missing
+    end
+  end
+
   defp store_resume(parsed_data, tenant_id, user_id) do
+    store_resume(parsed_data, tenant_id, user_id, nil)
+  end
+
+  defp store_resume(parsed_data, tenant_id, user_id, source_file_path) do
     Logger.info("[ResumeImportHandler] store_resume: storing to database")
 
     payload = %{
@@ -231,7 +370,15 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
 
     Logger.debug("[ResumeImportHandler] store_resume: calling create_from_parsed")
 
-    case ResumeStore.create_from_parsed(payload, %{"tenant_id" => tenant_id, "user_id" => user_id}) do
+    metadata = %{"tenant_id" => tenant_id, "user_id" => user_id}
+
+    metadata =
+      case source_file_path do
+        path when is_binary(path) and path != "" -> Map.put(metadata, "file_path", path)
+        _ -> metadata
+      end
+
+    case resume_store().create_from_parsed(payload, metadata) do
       {:ok, resume} ->
         Logger.info("[ResumeImportHandler] store_resume: success, resume_id=#{resume["id"]}")
         {:ok, resume}
