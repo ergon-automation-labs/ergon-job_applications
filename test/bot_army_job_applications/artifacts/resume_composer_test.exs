@@ -138,6 +138,71 @@ defmodule BotArmyJobApplications.ResumeComposerTest do
     end
   end
 
+  describe "a resume imported from the vault (no tags anywhere)" do
+    # Imported rows carry a name, a text and nothing else: `resume_bullets.tags`
+    # and `skills.tags` are null. Every one of these is what the operator saw as a
+    # 0% coverage bar and a resume variant with the skills section missing.
+    setup do
+      resume = %{
+        "identity" => %{"summary" => "Systems engineer"},
+        "roles" => [
+          %{
+            "title" => "SRE",
+            "company" => "Filevine",
+            "bullets" => [
+              %{"text" => "Designed and maintained Kubernetes deployment pipelines"},
+              %{"text" => "Wrote the team's runbooks"}
+            ]
+          }
+        ],
+        "skills" => [
+          %{"name" => "Kubernetes"},
+          %{"name" => "Terraform"},
+          %{"name" => "Go"},
+          %{"name" => "Writing"}
+        ]
+      }
+
+      {:ok, resume: resume}
+    end
+
+    test "coverage counts the tags the text actually names", %{resume: resume} do
+      result = BotArmyJobApplications.ResumeComposer.compose(resume, ["Kubernetes", "AWS"])
+
+      assert result["matched_tags_count"] == 1
+      assert result["coverage_score"] == 0.5
+    end
+
+    test "skills are kept by name, and only the ones the JD names", %{resume: resume} do
+      result = BotArmyJobApplications.ResumeComposer.compose(resume, ["kubernetes", "terraform"])
+
+      assert Enum.map(result["skills"], & &1["name"]) == ["Kubernetes", "Terraform"]
+    end
+
+    test "a bullet that names the tag sorts above one that does not", %{resume: resume} do
+      result = BotArmyJobApplications.ResumeComposer.compose(resume, ["kubernetes"])
+
+      [role] = result["roles"]
+      [first, second] = role["bullets"]
+
+      assert first["tag_score"] > second["tag_score"]
+      assert first["selected_text"] =~ "Kubernetes"
+    end
+
+    test "a short tag is not matched inside a longer word" do
+      resume = %{
+        "identity" => %{"summary" => "x"},
+        "roles" => [],
+        "skills" => [%{"name" => "Google Cloud"}]
+      }
+
+      result = BotArmyJobApplications.ResumeComposer.compose(resume, ["Go"])
+
+      assert result["matched_tags_count"] == 0
+      assert result["coverage_score"] == 0.0
+    end
+  end
+
   describe "calculate_tag_overlap/2" do
     test "counts intersection of tags" do
       tags1 = ["platform", "kubernetes", "python"]

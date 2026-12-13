@@ -76,7 +76,7 @@ defmodule BotArmyJobApplications.ResumeComposer do
 
       composed_bullets =
         Enum.map(bullets, fn bullet ->
-          score = calculate_tag_overlap(bullet["tags"] || [], jd_tags)
+          score = bullet_relevance(bullet, jd_tags)
           selected_phrasing = select_best_phrasing(bullet, jd_tags)
 
           %{
@@ -131,11 +131,10 @@ defmodule BotArmyJobApplications.ResumeComposer do
 
   defp filter_and_score_skills(skills, jd_tags) do
     for skill <- skills,
-        skill_tags = skill["tags"] || [],
-        tag_overlap = calculate_tag_overlap(skill_tags, jd_tags),
-        tag_overlap > 0 do
+        relevance = skill_relevance(skill, jd_tags),
+        relevance > 0 do
       Map.merge(skill, %{
-        "relevance_score" => tag_overlap,
+        "relevance_score" => relevance,
         "proficiency" => skill["proficiency"] || "proficient"
       })
     end
@@ -143,18 +142,61 @@ defmodule BotArmyJobApplications.ResumeComposer do
   end
 
   defp count_matched_tags(roles, skills, jd_tags) do
-    role_tags =
-      roles
-      |> Enum.flat_map(fn role -> role["bullets"] || [] end)
-      |> Enum.flat_map(fn bullet -> bullet["tags"] || [] end)
+    candidates =
+      Enum.flat_map(roles, fn role ->
+        Enum.flat_map(role["bullets"] || [], fn bullet ->
+          (bullet["tags"] || []) ++
+            [bullet["original_text"] || bullet["selected_text"] || bullet["text"] || ""]
+        end)
+      end) ++
+        Enum.flat_map(skills, fn skill ->
+          (skill["tags"] || []) ++ [skill["name"] || ""]
+        end)
 
-    skill_tags =
-      skills
-      |> Enum.flat_map(fn skill -> skill["tags"] || [] end)
-
-    all_matched_tags = (role_tags ++ skill_tags) |> Enum.uniq()
-
-    all_matched_tags
-    |> Enum.count(fn tag -> Enum.any?(jd_tags, &(&1 == tag)) end)
+    Enum.count(jd_tags, &named_by?(&1, candidates))
   end
+
+  # A resume imported from the vault has no `tags` on its bullets or skills —
+  # nothing ever writes that column — so scoring on tags alone gave every bullet
+  # zero, kept the database order, dropped every skill from the variant, and
+  # reported coverage 0.0 for a resume that names Kubernetes eleven times. Read
+  # the text that is actually there.
+  defp bullet_relevance(bullet, jd_tags) do
+    candidates = (bullet["tags"] || []) ++ [bullet["text"] || ""]
+    Enum.count(jd_tags, &named_by?(&1, candidates))
+  end
+
+  defp skill_relevance(skill, jd_tags) do
+    candidates = (skill["tags"] || []) ++ [skill["name"] || ""]
+    Enum.count(jd_tags, &named_by?(&1, candidates))
+  end
+
+  defp named_by?(tag, candidates) when is_binary(tag) do
+    needle = normalize_tag(tag)
+    needle != "" and Enum.any?(candidates, &names?(&1, needle))
+  end
+
+  defp named_by?(_tag, _candidates), do: false
+
+  # Word boundaries, because "Go" inside "Google" is not the Go tag: a substring
+  # test would report every resume as covering every short tag it happens to
+  # contain.
+  defp names?(candidate, needle) when is_binary(candidate) do
+    haystack = normalize_tag(candidate)
+
+    haystack == needle or
+      (String.length(needle) >= 3 and
+         Regex.match?(~r/(^|[^a-z0-9])#{Regex.escape(needle)}([^a-z0-9]|$)/u, haystack))
+  end
+
+  defp names?(_candidate, _needle), do: false
+
+  defp normalize_tag(value) when is_binary(value) do
+    value
+    |> String.downcase()
+    |> String.replace(~r/[ \t\x{00a0}]+/u, " ")
+    |> String.trim()
+  end
+
+  defp normalize_tag(_), do: ""
 end
