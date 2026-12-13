@@ -78,5 +78,19 @@ defmodule BotArmyJobApplications.FitTranslationTest do
       assert prompt =~ "one person"
       assert prompt =~ "Do not add metrics"
     end
+
+    test "a skill name is not described, and first-person work claims are barred", %{prompt: prompt} do
+      assert prompt =~ "A skill in the list is only a name"
+      assert prompt =~ "Do not write first-person claims"
+    end
+
+    test "matches come verbatim from the skills list, not stretched", %{prompt: prompt} do
+      assert prompt =~ "copied verbatim from the skills list"
+      assert prompt =~ "say so in paradigm_match"
+    end
+
+    test "scale words are not applied to the candidate's own work", %{prompt: prompt} do
+      assert prompt =~ "global, large-scale, production or enterprise"
+    end
   end
 end

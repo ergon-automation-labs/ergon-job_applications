@@ -73,6 +73,16 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     it as one person's project. Do not add metrics, team sizes or claims the posting or
     resume does not support.
 
+    Rules:
+    - A skill in the list is only a name. Do not say what the candidate built with it,
+      what the tool does, or what scale it ran at, unless the resume facts above say so.
+    - Do not write first-person claims of work ("I built", "I've been working on"). Describe
+      the posting's problem, then name the matching skills.
+    - Every match must be copied verbatim from the skills list. If nothing in the list
+      matches a need, say so in paradigm_match instead of stretching a skill to fit.
+    - Do not use words like global, large-scale, production or enterprise about the
+      candidate's work. The posting may use them about its own system; that is not the candidate's record.
+
     Posting:
     Company: #{listing["company"]}
     Role: #{listing["role_title"]}
@@ -82,8 +92,9 @@ defmodule BotArmyJobApplications.ParadigmTranslator do
     - detected_pain: what the team needs done, in the posting's own terms (2 to 4 items)
     - mapped_patterns: the resume skills that match those needs, verbatim from the list above
     - paradigm_match: one or two sentences on where the candidate fits, and where the fit is weak
-    - attack_plan.hook: the first sentence of a cover letter for this role, plain and specific
-    - attack_plan.solution: the strongest true evidence to bring to the interview
+    - attack_plan.hook: the first sentence of a cover letter for this role, naming the posting's
+      problem and one matching skill, plain and specific
+    - attack_plan.solution: the strongest evidence to bring to the interview, drawn only from the skills list
     - attack_plan.decree: one concrete next step before applying
 
     Output ONLY JSON with these keys: detected_pain, mapped_patterns, paradigm_match,
