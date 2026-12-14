@@ -401,6 +401,7 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     Write a professional cover letter for the following position. \
     Use the provided resume excerpts and tailor the letter to the job description keywords.
 
+    Candidate: #{composed["name"]}
     Company: #{application["company"]}
     Position: #{application["role_title"]}
     Coverage Score: #{coverage_pct(composed["coverage_score"])}%
@@ -417,17 +418,20 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     Write a compelling cover letter in markdown format. Return only the markdown content, no code blocks.
 
     Use the education and earlier-roles experience above where it strengthens the
-    letter; do not pad the letter restating it. Close with the candidate's real
-    contact details exactly as given above — never a placeholder, and say the
-    signature once.
+    letter; do not pad the letter restating it.
 
-    IMPORTANT: End with this exact signature format:
+    End the letter exactly once, in this shape, filled from the fields above:
+
     ---
 
     Sincerely,
 
-    *[Your Name]*
-    [Your Email] | [Your Phone] | [Your LinkedIn / Portfolio]
+    *<the candidate's name, exactly as written above>*
+    <the Contact line above, exactly as written>
+
+    No bracketed placeholders, and no second signature: a letter that signs itself
+    twice, or signs under a name taken from an email address, is a letter nobody
+    sent.
     """
   end
 

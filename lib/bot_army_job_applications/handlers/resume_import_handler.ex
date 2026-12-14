@@ -386,20 +386,21 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
           nil
       end
 
-    with true <- is_map(identity),
-         true <- is_list(roles),
-         skills = normalize_skills(skills) do
+    if is_map(identity) and is_list(roles) do
       {:ok,
        normalize_roles(
-         Map.merge(parsed, %{"identity" => identity, "roles" => roles, "skills" => skills})
+         Map.merge(parsed, %{
+           "identity" => identity,
+           "roles" => roles,
+           "skills" => normalize_skills(skills)
+         })
        )}
     else
-      _ ->
-        Logger.warning(
-          "[ResumeImportHandler] parse did not have the shape a resume needs: keys=#{inspect(Map.keys(parsed))}"
-        )
+      Logger.warning(
+        "[ResumeImportHandler] parse did not have the shape a resume needs: keys=#{inspect(Map.keys(parsed))}"
+      )
 
-        {:error, "missing required fields"}
+      {:error, "missing required fields"}
     end
   end
 

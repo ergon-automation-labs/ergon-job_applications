@@ -50,6 +50,7 @@ defmodule BotArmyJobApplications.ResumeComposer do
       "roles" => roles,
       "summary" => summary,
       "skills" => skills,
+      "name" => identity["name"] || "",
       "contact" => identity["contact"] || %{},
       "education" => identity["education"] || [],
       "earlier_roles" => identity["earlier_roles"] || [],

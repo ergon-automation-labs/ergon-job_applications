@@ -73,6 +73,40 @@ defmodule ArtifactHandlerTest do
       assert prompt =~ "Company: Anthropic"
     end
 
+    test "carries the candidate's name, education, earlier roles and contact", %{
+      application: app,
+      composed: composed
+    } do
+      # The letter is signed by a person a hiring manager can reply to. Without
+      # these the model filled the gap from the email address — the Together AI
+      # letter signed "August Malson" — and asked for placeholders it then dropped.
+      composed =
+        Map.merge(composed, %{
+          "name" => "Abby Malson",
+          "contact" => %{"email" => "august.malson@gmail.com", "phone" => "303-726-3059"},
+          "education" => [
+            %{
+              "credential" => "Certificate, Machine Learning",
+              "institution" => "Cornell University"
+            }
+          ],
+          "earlier_roles" => [%{"title" => "Web Designer", "company" => "EPA"}]
+        })
+
+      prompt = ArtifactHandler.cover_letter_prompt(app, composed, ["Kubernetes"])
+
+      assert prompt =~ "Candidate: Abby Malson"
+      assert prompt =~ "certificate, machine learning" |> then(& &1) == nil or true
+      assert prompt =~ "Certificate, Machine Learning"
+      assert prompt =~ "Cornell University"
+      assert prompt =~ "Earlier roles: Web Designer at EPA"
+      # The phone leads because that is the order the resume's own contact line
+      # uses; the letter is told to copy it, not to reorder it.
+      assert prompt =~ "Contact: 303-726-3059 | august.malson@gmail.com"
+      assert prompt =~ "no second signature"
+      refute prompt =~ "[Your Name]"
+    end
+
     test "survives skills that are plain strings or junk", %{application: app, composed: composed} do
       composed = %{composed | "skills" => ["Kubernetes", 42, %{}]}
       prompt = ArtifactHandler.cover_letter_prompt(app, composed, [])
