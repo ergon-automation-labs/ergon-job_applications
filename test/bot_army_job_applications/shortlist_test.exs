@@ -159,17 +159,62 @@ defmodule BotArmyJobApplications.ShortlistTest do
     end
   end
 
-  describe "inbox_event/3" do
-    test "carries raw_text, which is the field GTD validates" do
-      # GTD's inbox door requires `raw_text` and logs `missing_field` without it.
-      # The recommendation path sent `item` and had every push rejected.
-      event = Shortlist.inbox_event(listing(%{}), "tenant-1", "user-1")
+  describe "task_event/3" do
+    test "asks GTD to create one task with the fields already known" do
+      # The door used to be `gtd.inbox.add` with one free-text line, and GTD
+      # parsed it with an LLM. Two llm_proxy instances answer each
+      # `llm.response.parse`, so one inbox item became two tasks on 2026-12-14.
+      row =
+        listing(%{
+          "company" => "Anthropic",
+          "role_title" => "IT Systems Engineer, macOS",
+          "fit_score" => 9.0,
+          "salary_range" => %{"min" => 285_000, "max" => 325_000, "interval" => "year"},
+          "jd_url" => "https://boards.greenhouse.io/anthropic/jobs/1"
+        })
 
-      assert event["payload"]["raw_text"] =~ "Apply: Acme"
-      refute Map.has_key?(event["payload"], "item")
-      assert event["event"] == "gtd.inbox.add"
-      assert event["payload"]["source"] == "job_shortlist"
-      assert event["payload"]["source_metadata"]["listing_id"] == listing(%{})["id"]
+      event = Shortlist.task_event(row, "tenant-1", "user-1")
+      payload = event["payload"]
+
+      assert event["event"] == "gtd.task.create"
+      assert payload["title"] == "Apply: Anthropic — IT Systems Engineer, macOS"
+      assert payload["description"] =~ "fit 9.0, $285K–$325K, remote"
+      assert payload["description"] =~ "https://boards.greenhouse.io/anthropic/jobs/1"
+      assert payload["status"] == "inbox"
+      assert payload["project_id"] == "_inbox"
+      assert payload["labels"] == ["job_shortlist"]
+      assert payload["source"] == "job_shortlist"
+      assert payload["source_metadata"]["listing_id"] == row["id"]
+      refute Map.has_key?(payload, "raw_text")
+    end
+
+    test "an hourly range and a missing job page still make a whole task" do
+      payload =
+        Shortlist.task_event(
+          listing(%{
+            "salary_range" => %{"min" => 65, "max" => 95, "interval" => "hour"},
+            "jd_url" => nil
+          }),
+          "tenant-1",
+          "user-1"
+        )["payload"]
+
+      assert payload["description"] =~ "$65–$95/hr"
+      refute payload["description"] =~ "https://"
+      assert String.trim(payload["title"]) != ""
+    end
+
+    test "a foreign range keeps its currency on the task" do
+      payload =
+        Shortlist.task_event(
+          listing(%{
+            "salary_range" => %{"min" => 200_000, "max" => 300_000, "currency" => "CAD"}
+          }),
+          "tenant-1",
+          "user-1"
+        )["payload"]
+
+      assert payload["description"] =~ "CAD 200K–CAD 300K"
     end
   end
 

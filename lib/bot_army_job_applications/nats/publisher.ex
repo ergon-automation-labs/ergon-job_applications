@@ -197,6 +197,7 @@ defmodule BotArmyJobApplications.NATS.Publisher do
       "job.error" -> "events.job.error"
       "llm.prompt.submit" -> "llm.prompt.submit"
       "gtd.inbox.add" -> "gtd.inbox.add"
+      "gtd.task.create" -> "gtd.task.create"
       _ -> "events.job.unknown"
     end
   end

@@ -429,8 +429,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
               # rendered, because the point of a preview is the line a human
               # will read, not a count of it.
               unless dry_run do
+                # `gtd.task.create`, not `gtd.inbox.add`: the shortlist knows the
+                # company, role, pay, place and URL, so nothing is left for GTD's
+                # LLM parse to decide — and one event is one task.
                 BotArmyJobApplications.NATS.Publisher.publish(
-                  BotArmyJobApplications.Shortlist.inbox_event(listing, tenant, user)
+                  BotArmyJobApplications.Shortlist.task_event(listing, tenant, user)
                 )
 
                 listing_store().update(tenant, listing["id"], %{"gtd_pushed" => true})

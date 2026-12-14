@@ -85,16 +85,26 @@ defmodule BotArmyJobApplications.Shortlist do
   end
 
   @doc """
-  A `gtd.inbox.add` envelope for one shortlisted listing.
+  A `gtd.task.create` envelope for one shortlisted listing.
 
-  GTD's inbox door requires `raw_text`; it validates that field before it does
-  anything else, so an event carrying `item` instead is logged as invalid and
-  the listing never reaches the inbox.
+  This was a `gtd.inbox.add` carrying one free-text line, which left GTD to
+  parse it with an LLM. Two things came of that, both measured on 2026-12-14:
+
+    * the fleet runs two `llm_proxy` instances (air and mini), each with a plain
+      subscription to `llm.response.parse`, so one inbox item produced two
+      `events.llm.response.parsed` and GTD created two tasks per listing;
+    * the parse decided the title, so the same listing landed as
+      "Anthropic — Staff+ Software Engineer, Data Infrastructure" or
+      "Staff+ Software Engineer, Data Infrastructure at Anthropic" depending on
+      which parser answered first.
+
+  The shortlist already has the company, the role, the pay, the place and the
+  URL. It states them, and GTD creates exactly one task.
   """
-  @spec inbox_event(map(), String.t(), String.t()) :: map()
-  def inbox_event(listing, tenant_id, user_id) when is_map(listing) do
+  @spec task_event(map(), String.t(), String.t()) :: map()
+  def task_event(listing, tenant_id, user_id) when is_map(listing) do
     %{
-      "event" => "gtd.inbox.add",
+      "event" => "gtd.task.create",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
@@ -104,18 +114,53 @@ defmodule BotArmyJobApplications.Shortlist do
       "tenant_id" => tenant_id,
       "user_id" => user_id,
       "payload" => %{
-        "raw_text" => item_text(listing),
+        "title" => task_title(listing),
+        "description" => task_description(listing),
+        "status" => "inbox",
+        "priority" => "normal",
+        "project_id" => "_inbox",
+        "labels" => ["job_shortlist"],
         "source" => "job_shortlist",
-        "source_metadata" => %{
-          "listing_id" => listing["id"],
-          "company" => listing["company"],
-          "role" => listing["role_title"],
-          "fit_score" => listing["fit_score"],
-          "salary_range" => listing["salary_range"],
-          "location" => listing["location"],
-          "jd_url" => listing["jd_url"]
-        }
+        "source_metadata" => source_metadata(listing)
       }
+    }
+  end
+
+  @doc "The task's one-line title: what to do, and for whom."
+  @spec task_title(map()) :: String.t()
+  def task_title(listing) when is_map(listing) do
+    "Apply: #{listing["company"]} — #{listing["role_title"]}"
+  end
+
+  @doc "The task's body: the facts that decided the rank, then the job page."
+  @spec task_description(map()) :: String.t()
+  def task_description(listing) when is_map(listing) do
+    facts =
+      [
+        fit_phrase(listing),
+        pay_phrase(listing["salary_range"]),
+        place_phrase(listing)
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(", ")
+
+    case listing["jd_url"] do
+      url when is_binary(url) and url != "" -> facts <> "\n" <> url
+      _ -> facts
+    end
+  end
+
+  @doc "What the task points back at, so a task can be traced to its listing."
+  @spec source_metadata(map()) :: map()
+  def source_metadata(listing) when is_map(listing) do
+    %{
+      "listing_id" => listing["id"],
+      "company" => listing["company"],
+      "role" => listing["role_title"],
+      "fit_score" => listing["fit_score"],
+      "salary_range" => listing["salary_range"],
+      "location" => listing["location"],
+      "jd_url" => listing["jd_url"]
     }
   end
 
