@@ -39,6 +39,22 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
   alias BotArmyJobApplications.TextExtractor
   alias BotArmyJobApplications.ResumeStore
 
+  # A request from the wire arrives in the fleet's envelope, with the fields one
+  # level down. `para_path` was read off the top level, so the vault import was
+  # unreachable for any caller that followed the contract: the request fell
+  # through to the file branch and was answered "missing file_path". Measured
+  # 2026-12-13 — the only import that ever worked was a hand-written bare body.
+  #
+  # Both shapes are accepted, and the envelope's tenant and user are carried down
+  # because those columns are NOT NULL and a caller should not have to say it
+  # twice. A payload that names its own wins.
+  def handle_import(%{"payload" => %{} = payload} = envelope, nats_conn) do
+    payload
+    |> Map.put("tenant_id", payload["tenant_id"] || envelope["tenant_id"])
+    |> Map.put("user_id", payload["user_id"] || envelope["user_id"])
+    |> handle_import(nats_conn)
+  end
+
   def handle_import(%{"para_path" => path} = payload, nats_conn)
       when is_binary(path) and path != "" do
     handle_para_import(payload, nats_conn)

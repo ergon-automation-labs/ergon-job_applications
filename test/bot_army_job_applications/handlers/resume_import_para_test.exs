@@ -121,6 +121,27 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
     assert metadata["tenant_id"] == @tenant
   end
 
+  test "an envelope-shaped request reaches the vault, not the file branch" do
+    # Every caller in the fleet wraps its payload in the envelope. `para_path`
+    # was read off the top level, so the wire form of this request fell through
+    # to the file branch and answered "missing file_path" — the vault import was
+    # unreachable except by a hand-written bare body.
+    assert %{"ok" => true, "resume_id" => "new-resume-id", "para_path" => @path} =
+             ResumeImportHandler.handle_import(
+               %{
+                 "event_id" => "e1",
+                 "event" => "job.resume.import",
+                 "tenant_id" => @tenant,
+                 "user_id" => "00000000-0000-0000-0000-000000000002",
+                 "payload" => %{"para_path" => @path}
+               },
+               nil
+             )
+
+    assert_received {:stored, _payload, metadata}
+    assert metadata["tenant_id"] == @tenant
+  end
+
   test "an already-imported path returns the existing resume instead of a duplicate" do
     :persistent_term.put({Store, :list}, {:ok, [%{"id" => "kept", "source_file_path" => @path}]})
 
