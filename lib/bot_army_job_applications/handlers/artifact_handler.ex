@@ -413,7 +413,7 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     Relevant Skills: #{skills_text}
 
     Resume Summary: #{composed["summary"]}
-    #{education_block(composed["education"])}#{earlier_roles_block(composed["earlier_roles"])}#{contact_block(composed["contact"])}
+    #{education_block(composed["education"])}#{earlier_roles_block(earlier_only(composed["earlier_roles"], composed["roles"]))}#{contact_block(composed["contact"])}
     Write a compelling cover letter in markdown format. Return only the markdown content, no code blocks.
 
     Use the education and earlier-roles experience above where it strengthens the
@@ -436,7 +436,11 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
   defp education_block(education) when is_list(education) do
     lines =
       Enum.map(education, fn entry ->
-        details = if entry["details"] in [nil, ""], do: "", else: " (#{entry["details"]})"
+        details =
+          case strip_parens(entry["details"]) do
+            "" -> ""
+            text -> " (#{text})"
+          end
 
         [
           (entry["credential"] || "") <> details,
@@ -521,7 +525,8 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
 
     header <>
       roles_md <>
-      format_education(extras["education"]) <> format_earlier_roles(extras["earlier_roles"])
+      format_education(extras["education"]) <>
+      format_earlier_roles(earlier_only(extras["earlier_roles"], roles))
   end
 
   # A resume with no way to answer it is not a resume. The parse used to keep a
@@ -538,13 +543,30 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
 
   defp format_contact(_), do: ""
 
+  # The model writes "details" with the parentheses the resume used — "(Business
+  # Administration Minor)" — and the line below adds its own.
+  defp strip_parens(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.trim_leading("(")
+    |> String.trim_trailing(")")
+    |> String.trim()
+  end
+
+  defp strip_parens(_), do: ""
+
   defp format_education([]), do: ""
 
   defp format_education(education) when is_list(education) do
     lines =
       Enum.map(education, fn entry ->
         credential = entry["credential"] || ""
-        details = if entry["details"] in [nil, ""], do: "", else: " *(#{entry["details"]})*"
+
+        details =
+          case strip_parens(entry["details"]) do
+            "" -> ""
+            text -> " *(#{text})*"
+          end
 
         institution =
           [entry["institution"], entry["location"]]
@@ -568,6 +590,32 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
   # The roles a resume compresses into one line are still experience, and they are
   # where "25+ years" is actually earned. They were dropped by a parser that only
   # asked for the roles with bullets.
+  # The parser can put every role on the earlier-roles line, including the ones
+  # the resume body already details. Printing both says Filevine twice.
+  defp earlier_only(earlier_roles, main_roles) when is_list(earlier_roles) do
+    described =
+      main_roles
+      |> Enum.map(&normalize_name(&1["company"] || &1["title"]))
+      |> Enum.reject(&(&1 == ""))
+      |> MapSet.new()
+
+    Enum.reject(earlier_roles, fn role ->
+      MapSet.member?(described, normalize_name(role["company"])) or
+        MapSet.member?(described, normalize_name(role["title"]))
+    end)
+  end
+
+  defp earlier_only(_earlier_roles, _main_roles), do: []
+
+  defp normalize_name(value) when is_binary(value) do
+    value
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, " ")
+    |> String.trim()
+  end
+
+  defp normalize_name(_), do: ""
+
   defp format_earlier_roles([]), do: ""
 
   defp format_earlier_roles(roles) when is_list(roles) do

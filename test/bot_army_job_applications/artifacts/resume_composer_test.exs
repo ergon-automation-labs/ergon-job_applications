@@ -371,6 +371,31 @@ defmodule BotArmyJobApplications.ArtifactHandlerFormatTest do
     assert md =~ "Developer – Research Square | Web Designer – EPA"
   end
 
+  test "the earlier roles the body already details are not printed twice" do
+    roles = [
+      %{"title" => "SRE", "company" => "Filevine", "bullets" => []},
+      %{
+        "title" => "Founder - Ergon Automation Labs",
+        "company" => "Ergon Automation Labs",
+        "bullets" => []
+      }
+    ]
+
+    md =
+      ArtifactHandler.format_resume_bullets(roles, "Systems engineer", [], %{
+        "earlier_roles" => [
+          %{"title" => "Sr. Site Reliability Engineer II", "company" => "Filevine"},
+          %{"title" => "Founder", "company" => "Ergon Automation Labs"},
+          %{"title" => "Web Designer", "company" => "EPA"}
+        ]
+      })
+
+    assert md =~ "## Earlier Roles"
+    assert md =~ "Web Designer – EPA"
+    assert length(String.split(md, "Filevine")) == 2
+    assert length(String.split(md, "Ergon Automation Labs")) == 2
+  end
+
   test "a resume with no education or earlier roles prints neither heading" do
     md = ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [], %{})
 
