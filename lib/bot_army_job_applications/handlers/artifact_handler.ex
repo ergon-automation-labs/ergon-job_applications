@@ -787,13 +787,26 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     }
   end
 
-  defp fill_contact_placeholders(cover_letter, resume)
-       when is_binary(cover_letter) and is_map(resume) do
+  @doc """
+  Fills the contact placeholders a model writes and puts exactly one closing on
+  the letter: a rule, "Sincerely,", the candidate's name, the contact line.
+
+  Public because the closing is the part a hiring manager uses to reply, and it
+  was wrong twice — an empty contact line, then a second signature — without a
+  test noticing.
+  """
+  def fill_contact_placeholders(cover_letter, resume)
+      when is_binary(cover_letter) and is_map(resume) do
     identity = resume["identity"] || %{}
-    name = identity["name"] || "[Your Name]"
-    email = identity["email"] || "[Your Email]"
-    phone = identity["phone"] || "[Your Phone]"
-    linkedin = identity["linkedin"] || "[Your LinkedIn / Portfolio]"
+    contact = identity["contact"] || %{}
+
+    # The parse stores the contact line under `identity.contact`; this read the
+    # top level, so every placeholder was "unfilled" and `contact_line` was always
+    # the empty string — the closing it appended had a name and nothing to reply to.
+    name = text_or(identity["name"], "[Your Name]")
+    email = text_or(contact["email"] || identity["email"], "[Your Email]")
+    phone = text_or(contact["phone"] || identity["phone"], "[Your Phone]")
+    linkedin = text_or(contact["linkedin"] || identity["linkedin"], "[Your LinkedIn / Portfolio]")
 
     # Build contact signature line (only include fields that have actual values)
     contact_line =
@@ -822,26 +835,89 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     standardize_signature(letter, name, contact_line)
   end
 
-  defp fill_contact_placeholders(cover_letter, _resume) do
+  def fill_contact_placeholders(cover_letter, _resume) do
     cover_letter
   end
 
-  defp standardize_signature(cover_letter, name, contact_line) do
-    # Remove any existing signature variations and replace with standard format
-    letter_without_old_sig =
-      cover_letter
-      |> String.replace(
-        ~r/---?\s*\n\s*(?:Best regards|Sincerely|Thanks|Warm regards)[^\n]*\n[^\n]*\n?/i,
-        ""
-      )
-      |> String.replace(
-        ~r/\n\s*(?:Best regards|Sincerely|Thanks|Warm regards|Respectfully)[^\n]*\n/i,
-        "\n"
-      )
+  # The `i` flag is the whole match: the model writes "Sincerely," with a capital
+  # and the pattern without the flag silently found nothing, so the closing it
+  # wrote was kept and a second one was appended.
+  @sign_off ~r/^[ \t]*(?:sincerely|best regards|warm regards|kind regards|regards|thanks|thank you|respectfully)[,.!]?[ \t]*$/i
 
-    # Ensure standard signature at end
-    letter_without_old_sig
+  # The model writes its own closing — a rule, "Sincerely,", its name, sometimes a
+  # contact line — and then this appended a second one, so the letter signed
+  # itself twice in the last four lines. Cut the model's closing off rather than
+  # hoping it stops writing one.
+  defp standardize_signature(cover_letter, name, contact_line) do
+    body =
+      cover_letter
+      |> String.trim()
+      |> drop_trailing_signature(name)
+
+    closing = "\n\n---\n\nSincerely,\n\n*#{name}*"
+
+    closing = if contact_line == "", do: closing, else: closing <> "\n" <> contact_line
+    body <> closing
+  end
+
+  defp drop_trailing_signature(letter, name) do
+    lines = String.split(letter, "\n")
+
+    cut =
+      lines
+      |> Enum.with_index()
+      |> Enum.reduce(nil, fn {line, index}, acc ->
+        if Regex.match?(@sign_off, line), do: index, else: acc
+      end)
+
+    kept =
+      case cut do
+        nil -> lines
+        index -> Enum.take(lines, index)
+      end
+
+    kept
+    |> drop_trailing_junk(name)
+    |> Enum.join("\n")
     |> String.trim_trailing()
-    |> Kernel.<>("\n\n---\n\nSincerely,\n\n*#{name}*\n#{contact_line}")
+  end
+
+  # A blank line, a horizontal rule, the candidate's own name, or the contact
+  # line — at the very end, one after another.
+  defp drop_trailing_junk([], _name), do: []
+
+  defp drop_trailing_junk(lines, name) do
+    case Enum.reverse(lines) do
+      [last | rest] ->
+        if junk_tail?(last, name) do
+          drop_trailing_junk(Enum.reverse(rest), name)
+        else
+          lines
+        end
+
+      [] ->
+        []
+    end
+  end
+
+  defp junk_tail?(line, name) do
+    trimmed = String.trim(line)
+
+    trimmed == "" or
+      Regex.match?(~r/^[-_*]{3,}$/, trimmed) or
+      Regex.match?(@sign_off, trimmed) or
+      normalize_name(trimmed) == normalize_name(name) or
+      (String.length(trimmed) < 160 and
+         Regex.match?(~r/@|\+?\d[\d\s().-]{6,}|linkedin\.com/i, trimmed))
+  end
+
+  defp text_or(value, fallback) do
+    case value do
+      value when is_binary(value) ->
+        if String.trim(value) == "", do: fallback, else: String.trim(value)
+
+      _ ->
+        fallback
+    end
   end
 end
