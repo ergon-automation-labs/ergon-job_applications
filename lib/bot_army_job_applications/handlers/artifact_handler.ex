@@ -445,13 +445,27 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
           |> Enum.join("\n")
 
         """
-        ### #{role["title"]} at #{role["company"]}
+        ### #{role_heading(role)}
         #{bullets}
         """
       end)
       |> Enum.join("\n\n")
 
     header <> roles_md
+  end
+
+  # "Founder — Ergon Automation Labs at Ergon Automation Labs" is what the
+  # unconditional " at company" produced from a resume whose titles already name
+  # the company. Say the company once.
+  defp role_heading(role) do
+    title = to_string(role["title"] || "")
+    company = to_string(role["company"] || "")
+
+    cond do
+      company == "" -> title
+      String.contains?(String.downcase(title), String.downcase(company)) -> title
+      true -> "#{title} at #{company}"
+    end
   end
 
   defp format_skills(skills) when is_list(skills) do

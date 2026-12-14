@@ -308,6 +308,26 @@ defmodule BotArmyJobApplications.ArtifactHandlerFormatTest do
     assert md =~ "- Ran Kubernetes"
   end
 
+  test "a title that already names the company does not say it twice" do
+    # The vault resume writes "Founder — Ergon Automation Labs", so an
+    # unconditional " at company" produced "Founder — Ergon Automation Labs at
+    # Ergon Automation Labs" in a document the operator sends to a hiring manager.
+    roles = [
+      %{
+        "title" => "Founder — Ergon Automation Labs",
+        "company" => "Ergon Automation Labs",
+        "bullets" => []
+      },
+      %{"title" => "SRE", "company" => "Filevine", "bullets" => []}
+    ]
+
+    md = ArtifactHandler.format_resume_bullets(roles, "Systems engineer", [])
+
+    assert md =~ "### Founder — Ergon Automation Labs\n"
+    refute md =~ "Ergon Automation Labs at Ergon Automation Labs"
+    assert md =~ "### SRE at Filevine"
+  end
+
   test "no skills means no empty heading" do
     md = ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [])
     refute md =~ "## Skills"

@@ -170,11 +170,16 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
       "skills": [{"name": "string"}]
     }
 
+
     Rules:
     - `bullets` holds every bullet point written under that role, one string per
       bullet, with the leading `-` removed. Copy them, do not summarise, do not
       merge two bullets into one, and do not invent a bullet that is not in the
       text. Keep any bold lead-in (e.g. `**Distributed Agent Runtime**: ...`).
+    - `skills` are the technologies named in the resume, written the way the
+      resume writes them: "Kubernetes", "Terraform", "AWS", "Python". Never a
+      category ("Cloud", "Observability", "Scripting", "Version Control") — a
+      category cannot be matched against a posting and it tells a reader nothing.
     - A role with no bullets gets `"bullets": []`.
     - `start_date` and `end_date` are ISO 8601 dates (`YYYY-MM-DD`). If the text
       gives only a year, use `YYYY-01-01`. If it gives a range, split it. If the
