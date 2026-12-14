@@ -407,6 +407,10 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     opts = shortlist_options(body)
     tenant = tenant_id()
     user = user_id()
+    # A dry run renders the same items and marks nothing, so the door can be
+    # looked at before it writes to someone's inbox. Without it, the first
+    # exercise of this door is also the first thing it commits.
+    dry_run = decoded_payload(body)["dry_run"] == true
 
     response =
       case listing_store().list(tenant) do
@@ -421,11 +425,16 @@ defmodule BotArmyJobApplications.NATS.Consumer do
 
           pushed =
             Enum.map(ranked, fn %{listing: listing, position: position, rank: rank, where: where} ->
-              Publisher.publish(
-                BotArmyJobApplications.Shortlist.inbox_event(listing, tenant, user)
-              )
+              # Only the write is skipped in a dry run; the item is still
+              # rendered, because the point of a preview is the line a human
+              # will read, not a count of it.
+              unless dry_run do
+                BotArmyJobApplications.NATS.Publisher.publish(
+                  BotArmyJobApplications.Shortlist.inbox_event(listing, tenant, user)
+                )
 
-              listing_store().update(tenant, listing["id"], %{"gtd_pushed" => true})
+                listing_store().update(tenant, listing["id"], %{"gtd_pushed" => true})
+              end
 
               %{
                 "position" => position,
@@ -457,7 +466,8 @@ defmodule BotArmyJobApplications.NATS.Consumer do
             "elsewhere" => report.elsewhere,
             "already_pushed" => report.already_pushed,
             "min_fit" => report.min_fit,
-            "include_anywhere" => Keyword.get(opts, :include_anywhere, false)
+            "include_anywhere" => Keyword.get(opts, :include_anywhere, false),
+            "dry_run" => dry_run
           })
 
         _ ->
