@@ -33,14 +33,16 @@ defmodule BotArmyJobApplications.Ingestion.GreenhouseFetcher do
 
   defp to_listing_payload(job, board_token, company_name) do
     location_data = get_in(job, ["location"]) || %{}
-    location = if is_map(location_data) and map_size(location_data) > 0 do
-      %{
-        "name" => location_data["name"],
-        "kind" => location_data["kind"]
-      }
-    else
-      nil
-    end
+
+    location =
+      if is_map(location_data) and map_size(location_data) > 0 do
+        %{
+          "name" => location_data["name"],
+          "kind" => location_data["kind"]
+        }
+      else
+        nil
+      end
 
     %{
       "source" => "greenhouse",
@@ -50,7 +52,9 @@ defmodule BotArmyJobApplications.Ingestion.GreenhouseFetcher do
       "jd_url" => job["absolute_url"],
       "jd_text" => job["content"] || "",
       "location" => location,
-      "salary_range" => nil,
+      # The board API states no pay; the description usually does (215 of
+      # Datadog's 405 open roles carry a range in the text).
+      "salary_range" => BotArmyJobApplications.Ingestion.Salary.extract(job["content"]),
       "discovered_at" => NaiveDateTime.utc_now() |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
     }
   end

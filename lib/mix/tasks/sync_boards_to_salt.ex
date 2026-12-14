@@ -109,6 +109,15 @@ defmodule Mix.Tasks.JobApplications.SyncBoardsToSalt do
     http_get_json(url)
   end
 
+  # An Ashby board answers `{"jobs": [...]}`, like a Greenhouse board, but an
+  # unknown org is a 404 with a JSON error body rather than an empty list — so a
+  # wrong slug reads as "no jobs" and the board is skipped instead of silently
+  # configured with zero postings.
+  defp check_board("ashby", org) do
+    url = "https://api.ashbyhq.com/posting-api/job-board/#{URI.encode(org)}"
+    http_get_json(url)
+  end
+
   defp http_get_json(url) do
     with {:ok, {_, _, body}} <- http_get(url),
          {:ok, data} <- Jason.decode(body) do
@@ -174,6 +183,9 @@ defmodule Mix.Tasks.JobApplications.SyncBoardsToSalt do
 
           "lever" ->
             "    - source: lever\n      site: #{slug}\n      company_name: #{name}"
+
+          "ashby" ->
+            "    - source: ashby\n      board_token: #{slug}\n      company_name: #{name}"
         end
       end)
 
@@ -357,7 +369,7 @@ defmodule Mix.Tasks.JobApplications.SyncBoardsToSalt do
   end
 
   defp extract_field(str, field_name) do
-    case Regex.run(~r/#{field_name}:\s*(\w+)/, str, capture: :all_but_first) do
+    case Regex.run(~r/#{field_name}:\s*([\w-]+)/, str, capture: :all_but_first) do
       [value] -> {:ok, value}
       _ -> :error
     end

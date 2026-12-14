@@ -205,7 +205,9 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   Auto-score a newly ingested listing.
 
   Fired from IngestHandler after successful listing creation.
-  Gets default resume and fires async LLM scoring request.
+  Gets default resume and fires async LLM scoring request — but only for a
+  listing the local ranking did not already reject; see
+  `llm_scoring_worthwhile?/1`.
   The Sovereign Paradigm Translation is triggered separately, from the listing's
   own `sieve_score` — see `translate_if_high_signal/2`.
   """
@@ -213,7 +215,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
     translate_if_high_signal(listing, tenant_id)
     fit_if_qualifies(listing, tenant_id)
 
-    case get_default_resume(tenant_id, nil) do
+    case llm_scoring_worthwhile?(listing) && get_default_resume(tenant_id, nil) do
       {:ok, resume} ->
         listing_id = listing["id"]
         resume_id = resume["id"]
@@ -238,8 +240,33 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
 
       {:error, reason} ->
         Logger.warning("Could not auto-score listing: #{inspect(reason)}")
+
+      # The local ranking already answered, for free. A board fetch of a thousand
+      # listings used to fire a thousand LLM recommendation requests, most for
+      # roles scoring 1.6 out of 10 against the resume in PARA.
+      false ->
+        Logger.debug("Skipped LLM scoring: fit_score below threshold for #{listing["id"]}")
     end
   end
+
+  @doc """
+  Is an LLM recommendation request worth its round-trip?
+
+  The local `fit_score` is computed during ingest and needs no model. When it is
+  below `Scoring.threshold/0`, the listing has already been ranked and lost;
+  asking a model to rank it again spends a queue slot to reach the same verdict.
+  An unmeasured listing (no resume profile loadable) is still sent: there the
+  local number does not exist, so the LLM is the only judge available.
+  """
+  def llm_scoring_worthwhile?(listing) when is_map(listing) do
+    case listing["fit_score"] do
+      nil -> true
+      score when is_number(score) -> score >= BotArmyJobApplications.Scoring.threshold()
+      _ -> true
+    end
+  end
+
+  def llm_scoring_worthwhile?(_), do: false
 
   @doc """
   Is this listing's pain-marker score high enough to be worth a translation?
@@ -431,7 +458,9 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   """
   def fit_backfill(tenant_id, limit, force?) do
     case listing_store().list(tenant_id, limit: limit) do
-      {:ok, stored_listings} -> backfill_listings(stored_listings, tenant_id, force?)
+      {:ok, stored_listings} ->
+        backfill_listings(stored_listings, tenant_id, force?)
+
       {:error, reason} ->
         Logger.warning("Fit backfill could not list: #{inspect(reason)}")
         0
@@ -918,8 +947,12 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       "tenant_id" => tenant_id,
       "user_id" => user_id,
       "payload" => %{
-        "item" => message,
-        "source_domain" => "job_recommendation",
+        # GTD validates `raw_text` before anything else and logs `missing_field`
+        # when it is absent. This event said `item`, so every recommendation that
+        # cleared 0.80 was rejected by the inbox door while this side marked the
+        # listing `gtd_pushed` and moved on.
+        "raw_text" => message,
+        "source" => "job_recommendation",
         "source_metadata" => %{
           "listing_id" => listing["id"],
           "resume_id" => resume_id,

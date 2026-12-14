@@ -1,5 +1,5 @@
 # Job board companies configuration
-# Format: company_name: {slug: "url-slug", platform: "greenhouse|lever"}
+# Format: company_name: {slug: "url-slug", platform: "greenhouse|lever|ashby"}
 #
 # Add/remove companies here without recompiling.
 # Then run: make discover-boards
@@ -14,12 +14,21 @@ ai:
   Lightning AI: {slug: lightning, platform: greenhouse}
   Mistral AI: {slug: mistral, platform: greenhouse}
   Weights & Biases: {slug: weightsandbiases, platform: greenhouse}
+  # Ashby hosts most of the 2024+ AI-infrastructure cohort. Verified 2026-12-13:
+  # the posting API answers JSON with location, remote flag and pay.
+  Modal: {slug: modal, platform: ashby}
+  Sierra: {slug: sierra, platform: ashby}
+  Cohere: {slug: cohere, platform: ashby}
+  Perplexity: {slug: perplexity, platform: ashby}
   # OpenAI: {slug: openai, platform: greenhouse}  # Uncomment to add
 
 devtools:
   Cursor: {slug: cursor, platform: greenhouse}
   Replit: {slug: replit, platform: greenhouse}
-  JetBrains: {slug: jetbrains, platform: lever}
+  # JetBrains left Lever: api.lever.co/v0/postings/jetbrains answers [] and
+  # jobs.lever.co/jetbrains is a 404. A board that returns zero postings every
+  # tick is indistinguishable from a healthy board with no openings.
+  Palantir: {slug: palantir, platform: lever}
   Vercel: {slug: vercel, platform: greenhouse}
   Netlify: {slug: netlify, platform: greenhouse}
   Astro: {slug: astro, platform: greenhouse}
@@ -39,9 +48,11 @@ infra:
   HashiCorp: {slug: hashicorp, platform: lever}
   Fly.io: {slug: fly, platform: greenhouse}
   Mux: {slug: mux, platform: greenhouse}
-  Supabase: {slug: supabase, platform: greenhouse}
+  Supabase: {slug: supabase, platform: ashby}
   PlanetScale: {slug: planetscale, platform: greenhouse}
-  Railway: {slug: railway, platform: greenhouse}
+  Railway: {slug: railway, platform: ashby}
+  Render: {slug: render, platform: ashby}
+  Temporal: {slug: temporal, platform: ashby}
   Wiz: {slug: wiz, platform: greenhouse}
   DigitalOcean: {slug: digitalocean, platform: greenhouse}
   Kong: {slug: kong, platform: greenhouse}

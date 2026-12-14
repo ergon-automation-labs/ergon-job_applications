@@ -75,8 +75,10 @@ defmodule BotArmyJobApplications.Handlers.IngestFitTest do
       {:ok, Map.put(attrs, "id", "new-id")}
     end)
 
+    # A listing the local ranking already rejected does not get a resume read,
+    # and therefore no LLM recommendation request: the free number answered.
     BotArmyJobApplications.ResumeStoreMock
-    |> expect(:list, fn ^tenant_id -> {:error, :no_resumes} end)
+    |> expect(:list, 0, fn _tenant -> {:error, :no_resumes} end)
 
     assert {:ok, {:created, _listing}} =
              IngestHandler.handle_ingest(
@@ -104,5 +106,40 @@ defmodule BotArmyJobApplications.Handlers.IngestFitTest do
 
     assert {:ok, {:created, _listing}} =
              IngestHandler.handle_ingest(message("Senior Platform Engineer", "Kubernetes."))
+  end
+
+  test "the location a fetcher read survives the ingest whitelist" do
+    # 2,521 listings landed with `location: nil` while both fetchers set it:
+    # `build_listing_attrs/4` is a whitelist and `location` was not on it.
+    tenant_id = "00000000-0000-0000-0000-000000000001"
+
+    BotArmyJobApplications.ListingStoreMock
+    |> stub(:get, fn _tenant, _id -> {:error, :not_found} end)
+    |> expect(:get_by_dedup_hash, fn ^tenant_id, _hash -> {:error, :not_found} end)
+    |> expect(:create, fn attrs ->
+      assert attrs["location"] == %{"name" => "Denver, CO", "kind" => "OnSite"}
+      assert attrs["salary_range"] == %{"min" => 180_000, "max" => 240_000, "interval" => "year"}
+      {:ok, Map.put(attrs, "id", "new-id")}
+    end)
+
+    # Incidental here: the subject is the whitelist, not the scoring gate.
+    BotArmyJobApplications.ResumeStoreMock
+    |> stub(:list, fn _tenant -> {:error, :no_resumes} end)
+
+    message = %{
+      "tenant_id" => tenant_id,
+      "user_id" => nil,
+      "payload" => %{
+        "company" => "Acme",
+        "role_title" => "Senior Platform Engineer",
+        "jd_url" => "https://jobs.ashbyhq.com/acme/1",
+        "jd_text" => "Kubernetes and Terraform.",
+        "source" => "ashby",
+        "location" => %{"name" => "Denver, CO", "kind" => "OnSite"},
+        "salary_range" => %{"min" => 180_000, "max" => 240_000, "interval" => "year"}
+      }
+    }
+
+    assert {:ok, {:created, _listing}} = IngestHandler.handle_ingest(message)
   end
 end

@@ -82,6 +82,10 @@ defmodule BotArmyJobApplications.Handlers.IngestHandler do
       "jd_url" => payload["jd_url"] || payload["source_url"] || payload["url"],
       "jd_tags" => payload["jd_tags"],
       "salary_range" => payload["salary_range"],
+      # The fetchers have read `location` since the first board landed; this
+      # whitelist did not carry it, so all 2,521 ingested listings stored NULL
+      # and the radar could not answer "which of these can I take from Denver".
+      "location" => payload["location"],
       "coverage_score" => payload["coverage_score"],
       "sieve_score" => payload["sieve_score"],
       "status" => payload["status"] || "new",

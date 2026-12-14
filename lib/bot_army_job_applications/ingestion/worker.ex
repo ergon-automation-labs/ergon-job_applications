@@ -1,7 +1,12 @@
 defmodule BotArmyJobApplications.Ingestion.Worker do
   @moduledoc """
-  Periodically fetches job listings from configured Greenhouse and Lever boards,
-  publishes each to job.listings.ingest for dedup and storage.
+  Periodically fetches job listings from configured Greenhouse, Lever and Ashby
+  boards, publishes each to job.listings.ingest for dedup and storage.
+
+  A source with no clause here fails silently in the only way that matters: the
+  board is configured, the tick runs, and no listing is ever published. That is
+  why every new source gets a `normalize_board/1` clause and a `fetch_board/1`
+  clause in the same change.
   """
 
   use GenServer
@@ -172,6 +177,25 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
     end
   end
 
+  defp fetch_board(%{source: "ashby", board_token: org} = board) do
+    company = Map.get(board, :company_name, org)
+
+    case BotArmyJobApplications.Ingestion.AshbyFetcher.fetch_jobs(org, company_name: company) do
+      {:ok, listings} ->
+        Enum.each(listings, &BotArmyJobApplications.NATS.Publisher.publish_listing_ingest/1)
+        Logger.info("Ashby board #{org}: #{length(listings)} listing(s)")
+        listings
+
+      {:error, :board_not_found} ->
+        Logger.warning("Ashby board #{org}: no such board (wrong org slug?)")
+        []
+
+      {:error, reason} ->
+        Logger.warning("Ashby fetch failed for #{org}: #{inspect(reason)}")
+        []
+    end
+  end
+
   defp fetch_board(other) do
     Logger.warning("Unknown board config: #{inspect(other)}")
     []
@@ -190,6 +214,17 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
 
   defp normalize_board(%{"source" => "lever", "site" => site} = b) do
     %{source: "lever", site: site, company_name: b["company_name"] || site}
+  end
+
+  defp normalize_board(%{"source" => "ashby", "board_token" => org} = b) do
+    %{source: "ashby", board_token: org, company_name: b["company_name"] || org}
+  end
+
+  # An Ashby board's slug is the org in jobs.ashbyhq.com/<org>. Accept `site`
+  # too, because that is the key a Lever board uses and an operator adding a
+  # board by hand will reach for the word they saw last.
+  defp normalize_board(%{"source" => "ashby", "site" => org} = b) do
+    %{source: "ashby", board_token: org, company_name: b["company_name"] || org}
   end
 
   defp normalize_board(b), do: b

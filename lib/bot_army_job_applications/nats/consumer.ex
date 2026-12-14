@@ -50,6 +50,11 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     %{subject: "job.application.get", type: :request_reply, description: "Get application"},
     %{subject: "job.application.list", type: :request_reply, description: "List applications"},
     %{subject: "job.listings.list", type: :request_reply, description: "List listings"},
+    %{
+      subject: "job.shortlist.push",
+      type: :request_reply,
+      description: "Push the top-ranked listings into the GTD inbox"
+    },
     %{subject: "job.listing.get", type: :request_reply, description: "Get listing"},
     %{
       subject: "job.listing.synthesize",
@@ -207,6 +212,7 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     "job.listings.ingest",
     "job.listings.fetch.request",
     "job.listings.recommend",
+    "job.shortlist.push",
     "job.resume.upload",
     "job.resume.list",
     "job.resume.get",
@@ -401,6 +407,70 @@ defmodule BotArmyJobApplications.NATS.Consumer do
             "offset" => offset,
             "limit" => limit,
             "returned" => length(stripped)
+          })
+
+        _ ->
+          BotArmyLibraryRuntime.NATS.Reply.error("failed to list listings", :list_failed)
+      end
+
+    if state.conn do
+      Gnat.pub(state.conn, reply_to, response)
+    end
+
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:msg, %{topic: "job.shortlist.push", reply_to: reply_to, body: body} = _msg},
+        state
+      )
+      when is_binary(reply_to) and reply_to != "" do
+    # The radar can rank 2,521 listings and had no way to put any of them in
+    # front of the operator: the LLM-score path needs a >= 0.80 match and an LLM
+    # round-trip per listing. This door ranks what is already measured and
+    # writes `limit` inbox items, marking each `gtd_pushed` so the next call
+    # queues new work instead of repeating itself.
+    opts = shortlist_options(body)
+    tenant = tenant_id()
+    user = user_id()
+
+    response =
+      case listing_store().list(tenant) do
+        {:ok, listings} ->
+          ranked = BotArmyJobApplications.Shortlist.rank(listings, opts)
+
+          pushed =
+            Enum.map(ranked, fn %{listing: listing, position: position, rank: rank, where: where} ->
+              Publisher.publish(
+                BotArmyJobApplications.Shortlist.inbox_event(listing, tenant, user)
+              )
+
+              listing_store().update(tenant, listing["id"], %{"gtd_pushed" => true})
+
+              %{
+                "position" => position,
+                "rank" => rank,
+                "where" => Atom.to_string(where),
+                "listing_id" => listing["id"],
+                "company" => listing["company"],
+                "role" => listing["role_title"],
+                "fit_score" => listing["fit_score"],
+                "salary_range" => listing["salary_range"],
+                "item" => BotArmyJobApplications.Shortlist.item_text(listing)
+              }
+            end)
+
+          Logger.info(
+            "Shortlist pushed #{length(pushed)} of #{length(listings)} listing(s) to the GTD inbox"
+          )
+
+          BotArmyLibraryRuntime.NATS.Reply.ok(%{
+            "pushed" => pushed,
+            "count" => length(pushed),
+            "considered" => length(listings),
+            "min_fit" => Keyword.get(opts, :min_fit),
+            "include_anywhere" => Keyword.get(opts, :include_anywhere, false)
           })
 
         _ ->
@@ -1020,6 +1090,40 @@ defmodule BotArmyJobApplications.NATS.Consumer do
 
   defp tenant_id,
     do: System.get_env("BOT_ARMY_TENANT_ID", "00000000-0000-0000-0000-000000000001")
+
+  defp user_id,
+    do: System.get_env("BOT_ARMY_USER_ID", "00000000-0000-0000-0000-000000000001")
+
+  # Accept the same body twice: a bare options map and a full envelope. An
+  # operator typing `make ...` sends one, a script sends the other, and a door
+  # that only reads one of them answers "all defaults" to half its callers.
+  defp shortlist_options(body) do
+    payload =
+      case Jason.decode(body) do
+        {:ok, %{"payload" => %{} = inner}} -> inner
+        {:ok, %{} = flat} -> flat
+        _ -> %{}
+      end
+
+    min_fit =
+      case payload["min_fit"] do
+        n when is_number(n) -> n / 1
+        _ -> 7.0
+      end
+
+    limit =
+      case payload["limit"] do
+        n when is_integer(n) and n > 0 -> n
+        _ -> 5
+      end
+
+    [
+      limit: limit,
+      min_fit: min_fit,
+      include_anywhere: payload["include_anywhere"] == true,
+      force: payload["force"] == true
+    ]
+  end
 
   @impl true
   def handle_info(:registry_heartbeat, state) do

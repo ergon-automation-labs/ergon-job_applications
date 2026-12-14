@@ -1,0 +1,175 @@
+defmodule BotArmyJobApplications.ShortlistTest do
+  use ExUnit.Case, async: true
+
+  alias BotArmyJobApplications.Shortlist
+
+  defp listing(attrs) do
+    Map.merge(
+      %{
+        "id" => "11111111-1111-1111-1111-111111111111",
+        "company" => "Acme",
+        "role_title" => "Platform Engineer",
+        "fit_score" => 8.0,
+        "gtd_pushed" => false,
+        "location" => %{"name" => "Remote", "remote" => true},
+        "salary_range" => nil,
+        "jd_url" => "https://example.test/job"
+      },
+      attrs
+    )
+  end
+
+  describe "place/1" do
+    test "a Colorado city is commutable" do
+      assert Shortlist.place(%{"name" => "Denver, CO"}) == :colorado
+      assert Shortlist.place(%{"name" => "Boulder, Colorado"}) == :colorado
+    end
+
+    test "remote is remote whether the flag or the name says so" do
+      assert Shortlist.place(%{"name" => "Remote", "remote" => true}) == :remote
+      assert Shortlist.place(%{"name" => "US - Remote"}) == :remote
+      assert Shortlist.place(%{"name" => nil, "remote" => true}) == :remote
+    end
+
+    test "another city onsite is elsewhere" do
+      assert Shortlist.place(%{"name" => "New York, NY", "remote" => false}) == :elsewhere
+    end
+
+    test "an uncaptured location is unknown, not elsewhere" do
+      # Before 0.2.151 every listing was in this state. Treating it as
+      # "elsewhere" would have emptied the shortlist while looking correct.
+      assert Shortlist.place(nil) == :unknown
+      assert Shortlist.place(%{}) == :unknown
+    end
+  end
+
+  describe "rank/2" do
+    test "fit decides first" do
+      ranked =
+        Shortlist.rank([
+          listing(%{"role_title" => "Low", "fit_score" => 7.0}),
+          listing(%{"role_title" => "High", "fit_score" => 9.5})
+        ])
+
+      assert Enum.map(ranked, & &1.listing["role_title"]) == ["High", "Low"]
+    end
+
+    test "at equal fit, Colorado beats remote beats elsewhere-onsite" do
+      ranked =
+        Shortlist.rank(
+          [
+            listing(%{"role_title" => "NYC", "location" => %{"name" => "New York"}}),
+            listing(%{"role_title" => "Remote", "location" => %{"name" => "Remote"}}),
+            listing(%{"role_title" => "Denver", "location" => %{"name" => "Denver, CO"}})
+          ],
+          include_anywhere: true
+        )
+
+      assert Enum.map(ranked, & &1.listing["role_title"]) == ["Denver", "Remote", "NYC"]
+      assert Enum.map(ranked, & &1.where) == [:colorado, :remote, :elsewhere]
+    end
+
+    test "a role that states another city onsite is dropped" do
+      ranked =
+        Shortlist.rank([
+          listing(%{"role_title" => "NYC", "location" => %{"name" => "New York"}}),
+          listing(%{"role_title" => "Denver", "location" => %{"name" => "Denver, CO"}})
+        ])
+
+      assert Enum.map(ranked, & &1.listing["role_title"]) == ["Denver"]
+    end
+
+    test "a listing whose location nobody captured is kept and says so" do
+      ranked = Shortlist.rank([listing(%{"location" => nil})])
+
+      assert [%{where: :unknown}] = ranked
+      assert Shortlist.item_text(hd(ranked).listing) =~ "location not captured"
+    end
+
+    test "a stated salary breaks a tie" do
+      ranked =
+        Shortlist.rank([
+          listing(%{"role_title" => "Silent"}),
+          listing(%{
+            "role_title" => "Paid",
+            "salary_range" => %{"min" => 220_000, "max" => 300_000, "interval" => "year"}
+          })
+        ])
+
+      assert Enum.map(ranked, & &1.listing["role_title"]) == ["Paid", "Silent"]
+    end
+
+    test "an unscored listing is never shortlisted" do
+      # "Not measured" is not a low score: a listing with no fit_score cannot be
+      # claimed to clear a floor.
+      ranked = Shortlist.rank([listing(%{"fit_score" => nil})])
+
+      assert ranked == []
+    end
+
+    test "a listing already in the inbox is not queued twice" do
+      assert Shortlist.rank([listing(%{"gtd_pushed" => true})]) == []
+      assert length(Shortlist.rank([listing(%{"gtd_pushed" => true})], force: true)) == 1
+    end
+
+    test "the limit is honoured and capped" do
+      listings = for n <- 1..40, do: listing(%{"role_title" => "Role #{n}"})
+
+      assert length(Shortlist.rank(listings, limit: 3)) == 3
+      assert length(Shortlist.rank(listings, limit: 500)) == 25
+    end
+
+    test "positions are numbered from one" do
+      ranked = Shortlist.rank([listing(%{"role_title" => "A"}), listing(%{"role_title" => "B"})])
+
+      assert Enum.map(ranked, & &1.position) == [1, 2]
+    end
+  end
+
+  describe "item_text/1" do
+    test "states fit, pay and place in one line" do
+      text =
+        Shortlist.item_text(
+          listing(%{
+            "company" => "Together AI",
+            "role_title" => "AI Infrastructure Systems Engineer",
+            "fit_score" => 10.0,
+            "salary_range" => %{"min" => 220_000, "max" => 300_000, "interval" => "year"}
+          })
+        )
+
+      assert text ==
+               "Apply: Together AI — AI Infrastructure Systems Engineer (fit 10.0, $220K–$300K, remote)"
+    end
+
+    test "says no comp posted instead of showing zero" do
+      text = Shortlist.item_text(listing(%{"salary_range" => nil}))
+
+      assert text =~ "no comp posted"
+      refute text =~ "$0"
+    end
+
+    test "an hourly range keeps the hour" do
+      text =
+        Shortlist.item_text(
+          listing(%{"salary_range" => %{"min" => 65, "max" => 95, "interval" => "hour"}})
+        )
+
+      assert text =~ "$65–$95/hr"
+    end
+  end
+
+  describe "inbox_event/3" do
+    test "carries raw_text, which is the field GTD validates" do
+      # GTD's inbox door requires `raw_text` and logs `missing_field` without it.
+      # The recommendation path sent `item` and had every push rejected.
+      event = Shortlist.inbox_event(listing(%{}), "tenant-1", "user-1")
+
+      assert event["payload"]["raw_text"] =~ "Apply: Acme"
+      refute Map.has_key?(event["payload"], "item")
+      assert event["event"] == "gtd.inbox.add"
+      assert event["payload"]["source"] == "job_shortlist"
+      assert event["payload"]["source_metadata"]["listing_id"] == listing(%{})["id"]
+    end
+  end
+end
