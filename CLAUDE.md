@@ -337,7 +337,13 @@ events.llm.completion.{bot_name}.{request_type}
 - `job.application.created` — application entered pipeline
 - `job.application.state.updated` — state machine transition
 - `job.application.artifact.result` — generated artifact ready
-- `gtd.inbox.add` — action items (prep for phone screen, review offer, etc.)
+- `gtd.task.create` — the tasks this bot can name itself: application milestones
+  (phone screen, technical, offer, follow-up), "Interview prep ready", the
+  shortlist's "Apply:" items, sovereign signals, scored recommendations, and a
+  digest that has something to review or stalled. Not `gtd.inbox.add`: that
+  subject exists for what a human types, and it requires `payload.raw_text`,
+  which a structured producer does not have. Three producers here sent it anyway
+  and GTD dropped every one with `{:missing_field, "raw_text"}`.
 
 ### Phase 2 (Email + Discovery)
 **Additional Subscribes:**
