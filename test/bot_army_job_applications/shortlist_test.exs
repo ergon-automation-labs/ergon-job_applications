@@ -209,4 +209,59 @@ defmodule BotArmyJobApplications.ShortlistTest do
       assert Shortlist.item_text(listing(%{"salary_range" => salary})) =~ "CAD 255K–CAD 318K"
     end
   end
+
+  describe "remote that is not reachable from Denver" do
+    test "a remote role stated only from another country is not remote here" do
+      # 233 of the 868 "remote" listings on 2026-12-14 said remote from Canada,
+      # Brazil, Singapore, EMEA or APAC only. Ranking them as remote put a
+      # Toronto support role above a United States one.
+      for name <- [
+            "Remote (Canada)",
+            "Toronto",
+            "Remote - Brazil",
+            "Remote, EMEA",
+            "Remote, APAC"
+          ] do
+        assert Shortlist.place(%{"name" => name, "remote" => true}) == :elsewhere
+      end
+    end
+
+    test "a place that also names the United States is still remote" do
+      assert Shortlist.place(%{"name" => "Remote - US and Canada", "remote" => true}) == :remote
+      assert Shortlist.place(%{"name" => "Remote, United States", "remote" => true}) == :remote
+      assert Shortlist.place(%{"name" => "Toronto / Remote (US)", "remote" => true}) == :remote
+    end
+
+    test "a word boundary keeps Indiana a state" do
+      assert Shortlist.place(%{"name" => "Indianapolis, Indiana"}) == :elsewhere
+      assert Shortlist.place(%{"name" => "Remote - India"}) == :elsewhere
+    end
+
+    test "Colorado still wins over a foreign secondary" do
+      assert Shortlist.place(%{
+               "name" => "Denver, CO",
+               "secondary" => ["Toronto, Canada"]
+             }) == :colorado
+    end
+  end
+
+  describe "a salary that is not in dollars" do
+    test "earns no pay bonus and prints its own currency" do
+      # One Cohere posting in Seoul states 230,000,000 KRW. It read as a $230M
+      # salary: the largest pay bonus in the radar, for the least comparable
+      # number in it.
+      salary = %{
+        "min" => 230_000_000,
+        "max" => 260_000_000,
+        "currency" => "KRW",
+        "interval" => "year"
+      }
+
+      row = listing(%{"fit_score" => 8.0, "salary_range" => salary})
+      assert [entry] = Shortlist.rank([row], min_fit: 0.0)
+      assert entry.rank == 8.0 + 1.5
+      assert Shortlist.item_text(row) =~ "KRW"
+      refute Shortlist.item_text(row) =~ "$"
+    end
+  end
 end

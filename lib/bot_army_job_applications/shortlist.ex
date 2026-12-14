@@ -31,6 +31,15 @@ defmodule BotArmyJobApplications.Shortlist do
   @local_terms ["denver", "boulder", "colorado", "golden", "littleton", "aurora", "fort collins"]
   @remote_terms ["remote", "anywhere", "distributed", "worldwide"]
 
+  # "Remote" is not a place a Denver candidate can be. Measured 2026-12-14: 868
+  # of 3,588 listings said remote, and 233 of those said remote from Canada,
+  # Brazil, Singapore, EMEA or APAC only. Word boundaries, because "India" is
+  # not "Indiana" and "UK" is not a substring of "Kentucky".
+  @abroad ~r/\b(?:canada|toronto|vancouver|montreal|ontario|mexico|brazil|colombia|argentina|chile|peru|uruguay|korea|seoul|japan|tokyo|india|bangalore|singapore|australia|sydney|melbourne|zealand|auckland|london|england|scotland|ireland|dublin|germany|berlin|munich|netherlands|amsterdam|france|paris|spain|madrid|portugal|lisbon|poland|warsaw|sweden|stockholm|switzerland|zurich|israel|austria|vienna|denmark|copenhagen|norway|oslo|finland|helsinki|czech|prague|romania|hungary|greece|turkey|dubai|uae|saudi|china|beijing|shanghai|taiwan|taipei|philippines|vietnam|thailand|indonesia|malaysia|africa|nigeria|kenya|egypt|europe|emea|apac|latam|uk|eu)\b/i
+
+  # A foreign city that also states the United States is still reachable.
+  @home ~r/\b(?:united states|usa|us|u\.s\.|america|americas|nationwide)\b/i
+
   @doc """
   Rank listings for the shortlist.
 
@@ -123,6 +132,7 @@ defmodule BotArmyJobApplications.Shortlist do
       haystack == "" and remote -> :remote
       haystack == "" -> :unknown
       String.contains?(haystack, @local_terms) -> :colorado
+      abroad?(haystack) -> :elsewhere
       remote or String.contains?(haystack, @remote_terms) -> :remote
       true -> :elsewhere
     end
@@ -211,8 +221,12 @@ defmodule BotArmyJobApplications.Shortlist do
   defp place_bonus(:remote), do: 1.5
   defp place_bonus(_), do: 0.0
 
+  # Only dollars. One Cohere posting in Seoul states 230,000,000 KRW and read as
+  # a $230M salary: the floor below is a US number and a converted one is not
+  # comparable. A foreign range still prints, with its currency on it.
   defp pay_bonus(%{"min" => min} = salary) when is_number(min) do
     cond do
+      salary["currency"] not in [nil, "USD"] -> 0.0
       interval_of(salary) != "year" -> 0.0
       min >= 180_000 -> 1.0
       min >= 140_000 -> 0.5
@@ -277,6 +291,10 @@ defmodule BotArmyJobApplications.Shortlist do
       :unknown -> "location not captured"
       :elsewhere -> location_name(listing["location"])
     end
+  end
+
+  defp abroad?(haystack) do
+    Regex.match?(@abroad, haystack) and not Regex.match?(@home, haystack)
   end
 
   defp location_name(%{"name" => name}) when is_binary(name) and name != "", do: name
