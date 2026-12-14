@@ -352,7 +352,12 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
           format_resume_bullets(
             composed["roles"],
             composed["summary"],
-            composed["skills_section"] || composed["skills"]
+            composed["skills_section"] || composed["skills"],
+            %{
+              "contact" => composed["contact"],
+              "education" => composed["education"],
+              "earlier_roles" => composed["earlier_roles"]
+            }
           )
 
         BotArmyJobApplications.ApplicationServer.set_artifacts(
@@ -408,8 +413,13 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     Relevant Skills: #{skills_text}
 
     Resume Summary: #{composed["summary"]}
-
+    #{education_block(composed["education"])}#{earlier_roles_block(composed["earlier_roles"])}#{contact_block(composed["contact"])}
     Write a compelling cover letter in markdown format. Return only the markdown content, no code blocks.
+
+    Use the education and earlier-roles experience above where it strengthens the
+    letter; do not pad the letter restating it. Close with the candidate's real
+    contact details exactly as given above — never a placeholder, and say the
+    signature once.
 
     IMPORTANT: End with this exact signature format:
     ---
@@ -421,6 +431,59 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
     """
   end
 
+  defp education_block([]), do: ""
+
+  defp education_block(education) when is_list(education) do
+    lines =
+      Enum.map(education, fn entry ->
+        details = if entry["details"] in [nil, ""], do: "", else: " (#{entry["details"]})"
+
+        [
+          (entry["credential"] || "") <> details,
+          [entry["institution"], entry["location"]]
+          |> Enum.reject(&(&1 in [nil, ""]))
+          |> Enum.join(", ")
+        ]
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.join(" — ")
+      end)
+      |> Enum.reject(&(&1 == ""))
+
+    if lines == [], do: "", else: "Education: " <> Enum.join(lines, "; ") <> "\n"
+  end
+
+  defp education_block(_), do: ""
+
+  defp earlier_roles_block([]), do: ""
+
+  defp earlier_roles_block(roles) when is_list(roles) do
+    line =
+      roles
+      |> Enum.map(fn role ->
+        case role["company"] do
+          company when company in [nil, ""] -> role["title"] || ""
+          company -> "#{role["title"]} at #{company}"
+        end
+      end)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("; ")
+
+    if line == "", do: "", else: "Earlier roles: " <> line <> "\n"
+  end
+
+  defp earlier_roles_block(_), do: ""
+
+  defp contact_block(contact) when is_map(contact) do
+    line =
+      [contact["phone"], contact["email"], contact["linkedin"]]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.join(" | ")
+
+    if line == "", do: "", else: "Contact: " <> line <> "\n"
+  end
+
+  defp contact_block(_), do: ""
+
   defp skill_name(%{"name" => name}) when is_binary(name), do: name
   defp skill_name(name) when is_binary(name), do: name
   defp skill_name(_), do: ""
@@ -430,9 +493,10 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
   # scores and filters the resume's skills for the job, and this function used to
   # drop them on the floor: the variant was a summary and a list of roles, while
   # the vault resume it was derived from leads with its skills.
-  def format_resume_bullets(roles, summary, skills \\ []) do
+  def format_resume_bullets(roles, summary, skills \\ [], extras \\ %{}) do
     header = """
     # Resume
+    #{format_contact(extras["contact"])}
 
     ## Summary
     #{summary}
@@ -455,8 +519,73 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
       end)
       |> Enum.join("\n\n")
 
-    header <> roles_md
+    header <>
+      roles_md <>
+      format_education(extras["education"]) <> format_earlier_roles(extras["earlier_roles"])
   end
+
+  # A resume with no way to answer it is not a resume. The parse used to keep a
+  # name and a summary and drop the contact line that sits under the name, so the
+  # variant — and the cover letter built from it — arrived nameless of address.
+  defp format_contact(contact) when is_map(contact) do
+    line =
+      [contact["phone"], contact["email"], contact["linkedin"]]
+      |> Enum.reject(&(is_nil(&1) or &1 == ""))
+      |> Enum.join(" | ")
+
+    if line == "", do: "", else: "\n" <> line
+  end
+
+  defp format_contact(_), do: ""
+
+  defp format_education([]), do: ""
+
+  defp format_education(education) when is_list(education) do
+    lines =
+      Enum.map(education, fn entry ->
+        credential = entry["credential"] || ""
+        details = if entry["details"] in [nil, ""], do: "", else: " *(#{entry["details"]})*"
+
+        institution =
+          [entry["institution"], entry["location"]]
+          |> Enum.reject(&(is_nil(&1) or &1 == ""))
+          |> Enum.join(", ")
+
+        institution_line = if institution == "", do: nil, else: institution
+
+        [credential <> details, institution_line]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join("\n")
+      end)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n\n")
+
+    if lines == "", do: "", else: "\n## Education\n" <> lines <> "\n"
+  end
+
+  defp format_education(_), do: ""
+
+  # The roles a resume compresses into one line are still experience, and they are
+  # where "25+ years" is actually earned. They were dropped by a parser that only
+  # asked for the roles with bullets.
+  defp format_earlier_roles([]), do: ""
+
+  defp format_earlier_roles(roles) when is_list(roles) do
+    line =
+      roles
+      |> Enum.map(fn role ->
+        case role["company"] do
+          company when company in [nil, ""] -> role["title"] || ""
+          company -> "#{role["title"]} – #{company}"
+        end
+      end)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join(" | ")
+
+    if line == "", do: "", else: "\n## Earlier Roles\n" <> line <> "\n"
+  end
+
+  defp format_earlier_roles(_), do: ""
 
   # "Founder — Ergon Automation Labs at Ergon Automation Labs" is what the
   # unconditional " at company" produced from a resume whose titles already name

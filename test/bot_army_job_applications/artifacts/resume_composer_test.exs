@@ -343,6 +343,41 @@ defmodule BotArmyJobApplications.ArtifactHandlerFormatTest do
     assert md =~ "### SRE at Filevine"
   end
 
+  test "education and the compressed earlier roles are printed, not dropped" do
+    # A resume is judged on where you studied and how long you have done this, and
+    # both arrive in the source as sections the parser used to ignore entirely.
+    md =
+      ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [], %{
+        "contact" => %{"phone" => "303-726-3059", "email" => "august.malson@gmail.com"},
+        "education" => [
+          %{
+            "credential" => "Bachelor of Science, Computer Science",
+            "institution" => "East Carolina University",
+            "location" => "Greenville, North Carolina",
+            "details" => "Business Administration Minor"
+          }
+        ],
+        "earlier_roles" => [
+          %{"title" => "Developer", "company" => "Research Square"},
+          %{"title" => "Web Designer", "company" => "EPA"}
+        ]
+      })
+
+    assert md =~ "303-726-3059 | august.malson@gmail.com"
+    assert md =~ "## Education"
+    assert md =~ "Bachelor of Science, Computer Science *(Business Administration Minor)*"
+    assert md =~ "East Carolina University, Greenville, North Carolina"
+    assert md =~ "## Earlier Roles"
+    assert md =~ "Developer – Research Square | Web Designer – EPA"
+  end
+
+  test "a resume with no education or earlier roles prints neither heading" do
+    md = ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [], %{})
+
+    refute md =~ "## Education"
+    refute md =~ "## Earlier Roles"
+  end
+
   test "no skills means no empty heading" do
     md = ArtifactHandler.format_resume_bullets(@roles, "Systems engineer", [])
     refute md =~ "## Skills"

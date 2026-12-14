@@ -159,7 +159,18 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
     system_prompt = """
     You are a resume parser. Extract the candidate's information and return ONLY valid JSON with this structure:
     {
-      "identity": {"name": "string", "summary": "string"},
+      "identity": {
+        "name": "string",
+        "summary": "string",
+        "contact": {"phone": "string", "email": "string", "linkedin": "string"},
+        "education": [{
+          "credential": "string",
+          "institution": "string",
+          "location": "string",
+          "details": "string"
+        }],
+        "earlier_roles": [{"title": "string", "company": "string"}]
+      },
       "roles": [{
         "title": "string",
         "company": "string",
@@ -180,6 +191,19 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
       resume writes them: "Kubernetes", "Terraform", "AWS", "Python". Never a
       category ("Cloud", "Observability", "Scripting", "Version Control") — a
       category cannot be matched against a posting and it tells a reader nothing.
+    - `contact` is the line under the candidate's name: phone, email, and
+      LinkedIn or portfolio. Copy it exactly. Never invent one and never leave a
+      placeholder where the text has a real value — a letter a hiring manager
+      cannot answer is a letter that was not sent.
+    - `education` is every credential the resume lists, in the order it lists
+      them. `credential` is the qualification as written ("Bachelor of Science,
+      Computer Science"), `institution` is the school, `location` is the city and
+      state, `details` is any parenthetical (minor, honours, GPA). An empty
+      `education` list is correct when the text has no education section.
+    - `earlier_roles` is the roles the resume compresses into one line —
+      "Developer – Research Square | Web Designer – EPA". One entry per role,
+      title and company split out. These are real experience and the operator's
+      years of it; an empty list is correct when there is no such line.
     - A role with no bullets gets `"bullets": []`.
     - `start_date` and `end_date` are ISO 8601 dates (`YYYY-MM-DD`). If the text
       gives only a year, use `YYYY-01-01`. If it gives a range, split it. If the
@@ -351,8 +375,108 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
           %{"title" => to_string(other), "company" => "", "bullets" => []}
       end)
 
-    Map.put(parsed, "roles", roles)
+    parsed
+    |> Map.put("roles", roles)
+    |> Map.put("identity", normalize_identity(parsed["identity"]))
+    |> Map.put("skills", normalize_skills(parsed["skills"]))
   end
+
+  # Everything in a resume that is not a role bullet: how to reach the candidate,
+  # where they studied, and the compressed earlier-roles line. All of it was
+  # dropped by a prompt that asked for a name and a summary, so the generated
+  # variant and the cover letter could not mention any of it — the operator's own
+  # contact details were missing from a letter he would send to a hiring manager.
+  defp normalize_identity(identity) when is_map(identity) do
+    identity
+    |> Map.put("name", text(identity["name"]))
+    |> Map.put("summary", text(identity["summary"]))
+    |> Map.put("contact", normalize_contact(identity["contact"]))
+    |> Map.put("education", normalize_education(identity["education"]))
+    |> Map.put("earlier_roles", normalize_earlier_roles(identity["earlier_roles"]))
+  end
+
+  defp normalize_identity(_), do: %{"name" => "", "summary" => ""}
+
+  defp normalize_contact(contact) when is_map(contact) do
+    %{
+      "phone" => text(contact["phone"]),
+      "email" => text(contact["email"]),
+      "linkedin" => text(contact["linkedin"] || contact["linked_in"] || contact["portfolio"])
+    }
+  end
+
+  defp normalize_contact(_), do: %{"phone" => "", "email" => "", "linkedin" => ""}
+
+  defp normalize_education(list) when is_list(list) do
+    list
+    |> Enum.map(fn
+      %{} = entry ->
+        %{
+          "credential" => text(entry["credential"] || entry["degree"] || entry["qualification"]),
+          "institution" => text(entry["institution"] || entry["school"] || entry["university"]),
+          "location" => text(entry["location"]),
+          "details" => text(entry["details"] || entry["minor"] || entry["honours"])
+        }
+
+      credential when is_binary(credential) ->
+        %{
+          "credential" => String.trim(credential),
+          "institution" => "",
+          "location" => "",
+          "details" => ""
+        }
+
+      _ ->
+        nil
+    end)
+    |> Enum.reject(fn entry ->
+      is_nil(entry) or (entry["credential"] == "" and entry["institution"] == "")
+    end)
+  end
+
+  defp normalize_education(_), do: []
+
+  defp normalize_earlier_roles(list) when is_list(list) do
+    list
+    |> Enum.map(fn
+      %{} = role ->
+        %{"title" => text(role["title"]), "company" => text(role["company"])}
+
+      line when is_binary(line) ->
+        # "Developer – Research Square" is the shape the resume uses. The `u`
+        # flag is load-bearing: without it the en dash is three bytes and the
+        # character class matches none of them, so the whole line came back as a
+        # title with no company.
+        case Regex.split(~r/\s+[-–—]\s+/u, String.trim(line), parts: 2) do
+          [title, company] -> %{"title" => title, "company" => company}
+          [title] -> %{"title" => title, "company" => ""}
+        end
+
+      _ ->
+        nil
+    end)
+    |> Enum.reject(fn role ->
+      is_nil(role) or (role["title"] == "" and role["company"] == "")
+    end)
+  end
+
+  defp normalize_earlier_roles(_), do: []
+
+  defp normalize_skills(list) when is_list(list) do
+    list
+    |> Enum.map(fn
+      %{} = skill -> Map.put(skill, "name", text(skill["name"]))
+      name when is_binary(name) -> %{"name" => String.trim(name)}
+      _ -> nil
+    end)
+    |> Enum.reject(&(is_nil(&1) or &1["name"] == ""))
+  end
+
+  defp normalize_skills(_), do: []
+
+  defp text(value) when is_binary(value), do: String.trim(value)
+  defp text(value) when is_number(value), do: value |> to_string() |> String.trim()
+  defp text(_), do: ""
 
   # The dates are what a model gets wrong first: asked for a start and an end it
   # answers "2019 – 2026" or "March 2025", and `resume_roles.start_date` is a

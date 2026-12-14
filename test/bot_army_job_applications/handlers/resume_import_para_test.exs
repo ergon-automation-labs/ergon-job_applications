@@ -204,6 +204,76 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
     assert bullets == ["**K8s**: ran the fleet", "- **On-call**: halved MTTR"]
   end
 
+  test "the contact line, education and earlier roles survive the parse" do
+    # These three are what makes a resume answerable and credible, and the prompt
+    # only asked for a name and a summary: a letter to a hiring manager had no way
+    # to reply, and the variant claimed 25+ years with no roles older than 2015.
+    parsed = %{
+      @parsed
+      | "identity" => %{
+          "name" => "Abigayle Malson",
+          "summary" => "SRE",
+          "contact" => %{
+            "phone" => " 303-726-3059 ",
+            "email" => "august.malson@gmail.com",
+            "linkedin" => "linkedin.com/in/abbymalson"
+          },
+          "education" => [
+            %{
+              "degree" => "Bachelor of Science, Computer Science",
+              "school" => "East Carolina University",
+              "location" => "Greenville, North Carolina",
+              "minor" => "Business Administration Minor"
+            },
+            "Certificate, Machine Learning — Cornell University"
+          ],
+          "earlier_roles" => [
+            "Developer – Research Square",
+            %{"title" => "Web Designer", "company" => "EPA"}
+          ]
+        }
+    }
+
+    :persistent_term.put({Asker, :reply}, {:ok, %{"content" => Jason.encode!(parsed)}})
+
+    assert %{"ok" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, _metadata}
+    identity = payload["identity"]
+
+    assert identity["contact"]["phone"] == "303-726-3059"
+    assert identity["contact"]["email"] == "august.malson@gmail.com"
+
+    assert [first, second] = identity["education"]
+    assert first["credential"] == "Bachelor of Science, Computer Science"
+    assert first["institution"] == "East Carolina University"
+    assert first["details"] == "Business Administration Minor"
+    assert second["credential"] == "Certificate, Machine Learning — Cornell University"
+
+    assert [
+             %{"title" => "Developer", "company" => "Research Square"},
+             %{"title" => "Web Designer"}
+           ] =
+             identity["earlier_roles"]
+  end
+
+  test "a parse with no education section stores empty lists, not nulls" do
+    assert %{"ok" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, _metadata}
+    assert payload["identity"]["education"] == []
+    assert payload["identity"]["earlier_roles"] == []
+    assert payload["identity"]["contact"] == %{"phone" => "", "email" => "", "linkedin" => ""}
+  end
+
   test "a role with no bullets is stored with an empty list, not a missing key" do
     assert %{"ok" => true} =
              ResumeImportHandler.handle_import(

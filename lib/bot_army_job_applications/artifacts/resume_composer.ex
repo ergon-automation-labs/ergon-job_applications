@@ -44,10 +44,15 @@ defmodule BotArmyJobApplications.ResumeComposer do
     matched_tags = count_matched_tags(roles, skills, jd_tags)
     coverage_score = if Enum.empty?(jd_tags), do: 0.0, else: matched_tags / length(jd_tags)
 
+    identity = resume["identity"] || %{}
+
     %{
       "roles" => roles,
       "summary" => summary,
       "skills" => skills,
+      "contact" => identity["contact"] || %{},
+      "education" => identity["education"] || [],
+      "earlier_roles" => identity["earlier_roles"] || [],
       "skills_section" => fill_skills(skills, resume["skills"] || []),
       "coverage_score" => coverage_score,
       "matched_tags_count" => matched_tags,
