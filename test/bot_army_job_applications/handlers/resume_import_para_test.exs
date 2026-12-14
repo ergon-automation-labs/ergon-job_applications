@@ -261,6 +261,51 @@ defmodule BotArmyJobApplications.ResumeImportHandlerParaTest do
              identity["earlier_roles"]
   end
 
+  test "a parse shaped like the source table still imports" do
+    # The vault resume's skills section is a two-column table and its experience
+    # section is called "Professional Experience", so a parse of it can answer
+    # `"experience"` and `"skills": {"Category": [...]}`. Requiring `roles` and a
+    # list of skills refused the whole resume over its topology.
+    parsed = %{
+      "name" => "Abigayle Malson",
+      "summary" => "SRE",
+      "contact" => %{"email" => "august.malson@gmail.com"},
+      "education" => [%{"credential" => "BS Computer Science", "school" => "East Carolina"}],
+      "experience" => [
+        %{"title" => "SRE", "company" => "CoreWeave", "bullets" => ["- Ran the fleet"]}
+      ],
+      "skills" => %{
+        "Configuration Management" => ["SaltStack", "Ansible"],
+        "Cloud" => ["AWS (EC2, EKS)"]
+      }
+    }
+
+    :persistent_term.put({Asker, :reply}, {:ok, %{"content" => Jason.encode!(parsed)}})
+
+    assert %{"ok" => true} =
+             ResumeImportHandler.handle_import(
+               %{"para_path" => @path, "tenant_id" => @tenant},
+               nil
+             )
+
+    assert_received {:stored, payload, _metadata}
+    assert [%{"title" => "SRE", "bullets" => ["- Ran the fleet"]}] = payload["roles"]
+
+    assert Enum.sort(Enum.map(payload["skills"], & &1["name"])) ==
+             ["AWS (EC2, EKS)", "Ansible", "SaltStack"]
+
+    assert payload["identity"]["education"] == [
+             %{
+               "credential" => "BS Computer Science",
+               "institution" => "East Carolina",
+               "location" => "",
+               "details" => ""
+             }
+           ]
+
+    assert payload["identity"]["contact"]["email"] == "august.malson@gmail.com"
+  end
+
   test "a parse with no education section stores empty lists, not nulls" do
     assert %{"ok" => true} =
              ResumeImportHandler.handle_import(

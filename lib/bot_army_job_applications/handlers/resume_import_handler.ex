@@ -347,17 +347,72 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
     end
   end
 
+  # A model asked for a shape answers with the shape the *source* has. The vault
+  # resume states its skills as a two-column table (`| Configuration Management |
+  # SaltStack, Ansible |`), so a parse of it can answer `"skills": {"Configuration
+  # Management": [...]}`; experience arrives as `experience` as often as `roles`,
+  # and `education` / `contact` land at the top level as often as inside
+  # `identity`. Requiring one topology refused the whole resume with "missing
+  # required fields" and nothing logged about what arrived.
   defp validate_structure(parsed) when is_map(parsed) do
-    with true <- is_map(parsed["identity"]),
-         true <- is_list(parsed["roles"]),
-         true <- is_list(parsed["skills"]) do
-      {:ok, normalize_roles(parsed)}
+    roles = first_list(parsed, ~w(roles experience professional_experience work_experience))
+    skills = first_list(parsed, ~w(skills core_skills technical_skills))
+
+    identity =
+      case parsed["identity"] do
+        %{} = identity -> identity
+        _ -> Map.take(parsed, ~w(name summary contact education earlier_roles))
+      end
+
+    identity =
+      Enum.reduce(~w(contact education earlier_roles), identity, fn key, acc ->
+        Map.put_new(acc, key, parsed[key])
+      end)
+
+    roles =
+      case roles do
+        list when is_list(list) ->
+          list
+
+        %{} = map ->
+          map
+          |> Enum.flat_map(fn
+            {_group, list} when is_list(list) -> list
+            {_group, other} -> [other]
+          end)
+          |> Enum.filter(&(is_map(&1) or is_binary(&1)))
+
+        _ ->
+          nil
+      end
+
+    with true <- is_map(identity),
+         true <- is_list(roles),
+         skills = normalize_skills(skills) do
+      {:ok,
+       normalize_roles(
+         Map.merge(parsed, %{"identity" => identity, "roles" => roles, "skills" => skills})
+       )}
     else
-      _ -> {:error, "missing required fields"}
+      _ ->
+        Logger.warning(
+          "[ResumeImportHandler] parse did not have the shape a resume needs: keys=#{inspect(Map.keys(parsed))}"
+        )
+
+        {:error, "missing required fields"}
     end
   end
 
   defp validate_structure(_), do: {:error, "invalid parsed structure"}
+
+  defp first_list(map, keys) do
+    Enum.find_value(keys, fn key ->
+      case map[key] do
+        nil -> nil
+        value -> value
+      end
+    end)
+  end
 
   # A model asked for `"bullets": ["string"]` sometimes answers
   # `[{"text": "..."}]` instead. Both mean the same thing to the store, and the
@@ -461,6 +516,18 @@ defmodule BotArmyJobApplications.Handlers.ResumeImportHandler do
   end
 
   defp normalize_earlier_roles(_), do: []
+
+  # The source's skills section is a table, so a flat map means "category =>
+  # technologies". Flatten it: a category cannot be matched against a posting, but
+  # the technologies inside it can.
+  defp normalize_skills(map) when is_map(map) do
+    map
+    |> Enum.flat_map(fn
+      {_category, names} when is_list(names) -> names
+      {_category, name} -> [name]
+    end)
+    |> normalize_skills()
+  end
 
   defp normalize_skills(list) when is_list(list) do
     list
