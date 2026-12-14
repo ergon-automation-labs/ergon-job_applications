@@ -172,4 +172,41 @@ defmodule BotArmyJobApplications.ShortlistTest do
       assert event["payload"]["source_metadata"]["listing_id"] == listing(%{})["id"]
     end
   end
+
+  describe "the pay interval three fetchers spell three ways" do
+    test "every spelling of a yearly range ranks and reads the same" do
+      # Greenhouse's prose scan yields "year", Ashby's structured component
+      # "1 year", Lever "per-year-salary". A rank that recognised one spelling
+      # read the other two as "no pay stated" — the same number zero for a
+      # different reason.
+      for interval <- ["year", "1 year", "per-year-salary", "YEAR"] do
+        salary = %{"min" => 200_000, "max" => 260_000, "interval" => interval}
+
+        row =
+          listing(%{
+            "salary_range" => salary,
+            "location" => %{"name" => "Remote", "remote" => true}
+          })
+
+        assert Shortlist.interval_of(salary) == "year"
+        assert [entry] = Shortlist.rank([row], min_fit: 0.0)
+        assert entry.rank == row["fit_score"] + 1.5 + 1.0
+        assert Shortlist.item_text(row) =~ "$200K\u2013$260K"
+      end
+    end
+
+    test "an unknown interval says so instead of implying a year" do
+      salary = %{"min" => 200_000, "max" => 260_000, "interval" => "per-month"}
+
+      assert Shortlist.interval_of(salary) == nil
+      refute Shortlist.item_text(listing(%{"salary_range" => salary})) =~ "no comp posted"
+      assert Shortlist.item_text(listing(%{"salary_range" => salary})) =~ "period not stated"
+    end
+
+    test "a non-USD range keeps its currency in the line a human reads" do
+      salary = %{"min" => 254_600, "max" => 317_580, "currency" => "CAD", "interval" => "year"}
+
+      assert Shortlist.item_text(listing(%{"salary_range" => salary})) =~ "CAD 255K–CAD 318K"
+    end
+  end
 end

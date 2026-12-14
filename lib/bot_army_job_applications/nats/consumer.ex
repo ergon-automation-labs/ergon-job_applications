@@ -358,41 +358,7 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     # and `min_score` are applied by `Feed`, which orders by whichever number the
     # listing actually has — fit_score for board listings, which is the only one
     # they ever carry.
-    {offset, limit, sort_by, min_score} =
-      case Jason.decode(body) do
-        {:ok, payload} when is_map(payload) ->
-          off =
-            case payload["offset"] do
-              o when is_integer(o) -> max(0, o)
-              _ -> 0
-            end
-
-          take =
-            case payload["limit"] do
-              n when is_integer(n) and n > 0 ->
-                min(n, BotArmyJobApplications.Feed.max_limit())
-
-              _ ->
-                BotArmyJobApplications.Feed.max_limit()
-            end
-
-          sort =
-            case payload["sort_by"] do
-              s when is_binary(s) -> s
-              _ -> "date"
-            end
-
-          floor =
-            case payload["min_score"] do
-              n when is_number(n) -> n
-              _ -> nil
-            end
-
-          {off, take, sort, floor}
-
-        _ ->
-          {0, BotArmyJobApplications.Feed.max_limit(), "date", nil}
-      end
+    {offset, limit, sort_by, min_score} = list_options(body)
 
     response =
       case listing_store().list(tenant_id()) do
@@ -445,7 +411,13 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     response =
       case listing_store().list(tenant) do
         {:ok, listings} ->
-          ranked = BotArmyJobApplications.Shortlist.rank(listings, opts)
+          # `explain/2`, not `rank/2`: a push that answers five names and a push
+          # that answers none are the same reply unless the door says how many
+          # were measured and which filter took the rest. The radar has 3,588
+          # listings and a default floor that matches zero of them, so "no work
+          # today" has to be distinguishable from "nothing was measured".
+          report = BotArmyJobApplications.Shortlist.explain(listings, opts)
+          ranked = report.ranked
 
           pushed =
             Enum.map(ranked, fn %{listing: listing, position: position, rank: rank, where: where} ->
@@ -469,14 +441,22 @@ defmodule BotArmyJobApplications.NATS.Consumer do
             end)
 
           Logger.info(
-            "Shortlist pushed #{length(pushed)} of #{length(listings)} listing(s) to the GTD inbox"
+            "Shortlist pushed #{length(pushed)} of #{report.considered} listing(s) " <>
+              "(eligible #{report.eligible}, unmeasured #{report.unmeasured}, " <>
+              "below min_fit #{report.below_min_fit}, elsewhere #{report.elsewhere}, " <>
+              "already pushed #{report.already_pushed})"
           )
 
           BotArmyLibraryRuntime.NATS.Reply.ok(%{
             "pushed" => pushed,
             "count" => length(pushed),
-            "considered" => length(listings),
-            "min_fit" => Keyword.get(opts, :min_fit),
+            "considered" => report.considered,
+            "eligible" => report.eligible,
+            "unmeasured" => report.unmeasured,
+            "below_min_fit" => report.below_min_fit,
+            "elsewhere" => report.elsewhere,
+            "already_pushed" => report.already_pushed,
+            "min_fit" => report.min_fit,
             "include_anywhere" => Keyword.get(opts, :include_anywhere, false)
           })
 
@@ -1138,10 +1118,14 @@ defmodule BotArmyJobApplications.NATS.Consumer do
   defp shortlist_options(body) do
     payload = decoded_payload(body)
 
+    # 4.0, not the translation threshold of 7: on 2026-12-14 no listing scored
+    # both >= 7 and somewhere a Denver candidate can work, so the higher floor
+    # matched zero of 3,588. Seven is the bar for spending an LLM call on a
+    # translation; a queue for a human can carry a 4 with its reasons attached.
     min_fit =
       case payload["min_fit"] do
         n when is_number(n) -> n / 1
-        _ -> 7.0
+        _ -> 4.0
       end
 
     limit =
@@ -1158,10 +1142,51 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     ]
   end
 
-  # A door accepts the same request in two shapes: the envelope the rest of the
-  # fleet publishes, and a bare map from `tools/nats-helper` and a curl. Both
-  # readers of the payload go through here so a field does not work in one door
-  # and vanish in the next.
+  @doc """
+  The paging options of one `job.listings.list` request.
+
+  Public and pure because the shape of the request was the bug: the door read
+  `offset` from the envelope's top level, so a caller sending the fleet envelope
+  got page one on every call while the reply still said `total: 3588`. A radar
+  read that cannot page cannot be checked against a listing it should contain.
+  """
+  def list_options(body) do
+    case decoded_payload(body) do
+      payload when is_map(payload) ->
+        off =
+          case payload["offset"] do
+            o when is_integer(o) -> max(0, o)
+            _ -> 0
+          end
+
+        take =
+          case payload["limit"] do
+            n when is_integer(n) and n > 0 ->
+              min(n, BotArmyJobApplications.Feed.max_limit())
+
+            _ ->
+              BotArmyJobApplications.Feed.max_limit()
+          end
+
+        sort =
+          case payload["sort_by"] do
+            s when is_binary(s) -> s
+            _ -> "date"
+          end
+
+        floor =
+          case payload["min_score"] do
+            n when is_number(n) -> n
+            _ -> nil
+          end
+
+        {off, take, sort, floor}
+
+      _ ->
+        {0, BotArmyJobApplications.Feed.max_limit(), "date", nil}
+    end
+  end
+
   defp decoded_payload(body) do
     case Jason.decode(body) do
       {:ok, %{"payload" => %{} = inner}} -> inner

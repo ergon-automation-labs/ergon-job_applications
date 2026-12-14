@@ -130,14 +130,68 @@ defmodule BotArmyJobApplications.Shortlist do
 
   def place(_), do: :unknown
 
-  defp eligible?(listing, min_fit, opts) do
+  defp eligible?(listing, min_fit, opts), do: is_nil(ineligibility(listing, min_fit, opts))
+
+  @doc """
+  Why a listing is not in the shortlist, or `nil` when it is.
+
+  Public and pure so an empty push can be explained instead of looking like an
+  empty radar. "Nothing measured", "measured and low", "already in the queue" and
+  "this job is in another city" are four different answers, and only one of them
+  means the radar is short of work.
+  """
+  @spec ineligibility(term(), number(), keyword()) ::
+          nil | :unmeasured | :below_min_fit | :already_pushed | :elsewhere
+  def ineligibility(listing, min_fit, opts \\ [])
+
+  def ineligibility(listing, min_fit, opts) when is_map(listing) do
     fit = listing["fit_score"]
 
-    is_map(listing) and
-      is_number(fit) and
-      fit >= min_fit and
-      (Keyword.get(opts, :force, false) or listing["gtd_pushed"] != true) and
-      (Keyword.get(opts, :include_anywhere, false) or place(listing["location"]) != :elsewhere)
+    cond do
+      not is_number(fit) ->
+        :unmeasured
+
+      fit < min_fit ->
+        :below_min_fit
+
+      not Keyword.get(opts, :force, false) and listing["gtd_pushed"] == true ->
+        :already_pushed
+
+      not Keyword.get(opts, :include_anywhere, false) and place(listing["location"]) == :elsewhere ->
+        :elsewhere
+
+      true ->
+        nil
+    end
+  end
+
+  def ineligibility(_listing, _min_fit, _opts), do: :unmeasured
+
+  @doc """
+  The shortlist plus the count of every reason a listing was left out.
+
+  The radar answers with 3,588 listings and a push that returns five names is
+  the same reply as a push that returns none, unless the reply says how many
+  were measured and why the rest were skipped.
+  """
+  @spec explain([map()], keyword()) :: %{map() => term()}
+  def explain(listings, opts \\ []) when is_list(listings) do
+    min_fit = Keyword.get(opts, :min_fit, @default_min_fit)
+
+    counts =
+      Enum.reduce(
+        listings,
+        %{eligible: 0, unmeasured: 0, below_min_fit: 0, already_pushed: 0, elsewhere: 0},
+        fn listing, acc ->
+          Map.update!(acc, ineligibility(listing, min_fit, opts) || :eligible, &(&1 + 1))
+        end
+      )
+
+    Map.merge(counts, %{
+      considered: length(listings),
+      min_fit: min_fit,
+      ranked: rank(listings, opts)
+    })
   end
 
   defp scored(listing) do
@@ -157,8 +211,9 @@ defmodule BotArmyJobApplications.Shortlist do
   defp place_bonus(:remote), do: 1.5
   defp place_bonus(_), do: 0.0
 
-  defp pay_bonus(%{"interval" => "year", "min" => min}) when is_number(min) do
+  defp pay_bonus(%{"min" => min} = salary) when is_number(min) do
     cond do
+      interval_of(salary) != "year" -> 0.0
       min >= 180_000 -> 1.0
       min >= 140_000 -> 0.5
       true -> 0.0
@@ -166,6 +221,26 @@ defmodule BotArmyJobApplications.Shortlist do
   end
 
   defp pay_bonus(_), do: 0.0
+
+  @doc """
+  The pay interval as one of `"year"`, `"hour"` or `nil`.
+
+  Three fetchers spell it three ways — the Greenhouse prose scan yields "year",
+  Ashby's structured component "1 year", Lever "per-year-salary" — and a rank
+  that recognised one spelling read the other two as "no pay stated", which is
+  the same number zero for a different reason.
+  """
+  def interval_of(%{"interval" => interval}) when is_binary(interval) do
+    normalized = interval |> String.downcase() |> String.replace(~r/[^a-z]/, "")
+
+    cond do
+      String.contains?(normalized, "year") -> "year"
+      String.contains?(normalized, "hour") -> "hour"
+      true -> nil
+    end
+  end
+
+  def interval_of(_), do: nil
 
   defp fit_phrase(listing) do
     case listing["fit_score"] do
@@ -175,15 +250,25 @@ defmodule BotArmyJobApplications.Shortlist do
     end
   end
 
-  defp pay_phrase(%{"interval" => "year"} = salary) do
-    "$#{compact(salary["min"])}–$#{compact(salary["max"])}"
-  end
+  defp pay_phrase(%{"min" => min, "max" => max} = salary)
+       when is_number(min) and is_number(max) do
+    range = "#{money(salary["currency"], min)}–#{money(salary["currency"], max)}"
 
-  defp pay_phrase(%{"interval" => "hour"} = salary) do
-    "$#{compact(salary["min"])}–$#{compact(salary["max"])}/hr"
+    case interval_of(salary) do
+      "hour" -> range <> "/hr"
+      "year" -> range
+      # A number with no period is not an annual salary. Saying so beats both
+      # silence and a wrong suffix.
+      nil -> range <> " (period not stated)"
+    end
   end
 
   defp pay_phrase(_), do: "no comp posted"
+
+  # A CAD or EUR range stated in dollars is a number the candidate would have to
+  # convert before trusting it, so the currency travels with the amount.
+  defp money(currency, amount) when currency in [nil, "USD"], do: "$#{compact(amount)}"
+  defp money(currency, amount), do: "#{currency} #{compact(amount)}"
 
   defp place_phrase(listing) do
     case place(listing["location"]) do
