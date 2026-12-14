@@ -67,6 +67,12 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       description: "Score listings against the PARA resumes (fit_score), oldest first"
     },
     %{
+      subject: "job.listings.location.backfill",
+      type: :request_reply,
+      description:
+        "Fill location and salary_range on listings ingested before those fields were carried"
+    },
+    %{
       subject: "job.listings.fit.backfill",
       type: :request_reply,
       description: "Write the fit-voice translation for listings that qualify and lack one"
@@ -212,6 +218,7 @@ defmodule BotArmyJobApplications.NATS.Consumer do
     "job.listings.ingest",
     "job.listings.fetch.request",
     "job.listings.recommend",
+    "job.listings.location.backfill",
     "job.shortlist.push",
     "job.resume.upload",
     "job.resume.list",
@@ -481,6 +488,37 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       Gnat.pub(state.conn, reply_to, response)
     end
 
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:msg, %{topic: "job.listings.location.backfill", reply_to: reply_to, body: body} = _msg},
+        state
+      )
+      when is_binary(reply_to) and reply_to != "" do
+    # A listing ingested before a field was carried cannot be repaired by
+    # re-ingesting it: the dedup hash makes it a duplicate and the ingest path
+    # writes nothing. This door re-reads the boards and fills the empty fields
+    # on the rows that already exist.
+    opts = body |> decoded_payload() |> location_backfill_options()
+
+    Task.start(fn ->
+      case BotArmyJobApplications.Ingestion.Backfill.backfill(opts) do
+        {:ok, totals} -> Logger.info("Location backfill finished: #{inspect(totals)}")
+        other -> Logger.warning("Location backfill did not finish: #{inspect(other)}")
+      end
+    end)
+
+    response =
+      BotArmyLibraryRuntime.NATS.Reply.ok(%{
+        "status" => "started",
+        "sources" => Keyword.get(opts, :sources),
+        "dry_run" => Keyword.get(opts, :dry_run, false),
+        "tenant_id" => Keyword.get(opts, :tenant_id)
+      })
+
+    if state.conn, do: Gnat.pub(state.conn, reply_to, response)
     {:noreply, state}
   end
 
@@ -1098,12 +1136,7 @@ defmodule BotArmyJobApplications.NATS.Consumer do
   # operator typing `make ...` sends one, a script sends the other, and a door
   # that only reads one of them answers "all defaults" to half its callers.
   defp shortlist_options(body) do
-    payload =
-      case Jason.decode(body) do
-        {:ok, %{"payload" => %{} = inner}} -> inner
-        {:ok, %{} = flat} -> flat
-        _ -> %{}
-      end
+    payload = decoded_payload(body)
 
     min_fit =
       case payload["min_fit"] do
@@ -1122,6 +1155,33 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       min_fit: min_fit,
       include_anywhere: payload["include_anywhere"] == true,
       force: payload["force"] == true
+    ]
+  end
+
+  # A door accepts the same request in two shapes: the envelope the rest of the
+  # fleet publishes, and a bare map from `tools/nats-helper` and a curl. Both
+  # readers of the payload go through here so a field does not work in one door
+  # and vanish in the next.
+  defp decoded_payload(body) do
+    case Jason.decode(body) do
+      {:ok, %{"payload" => %{} = inner}} -> inner
+      {:ok, %{} = flat} -> flat
+      _ -> %{}
+    end
+  end
+
+  defp location_backfill_options(payload) do
+    sources =
+      case payload["sources"] do
+        list when is_list(list) and list != [] -> Enum.filter(list, &is_binary/1)
+        single when is_binary(single) -> [single]
+        _ -> ["greenhouse", "lever", "ashby"]
+      end
+
+    [
+      sources: sources,
+      dry_run: payload["dry_run"] == true,
+      tenant_id: tenant_id()
     ]
   end
 

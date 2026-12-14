@@ -41,13 +41,27 @@ defmodule BotArmyJobApplications.Ingestion.LeverFetcher do
     end
   end
 
-  defp to_listing_payload(posting, site, company_name) do
-    jd_text = posting["descriptionPlain"] || posting["descriptionBodyPlain"] || posting["openingPlain"] || ""
+  @doc """
+  Map one Lever posting to the listing payload the ingest door expects.
+
+  Public so the shape is assertable without a board: a field this function sets
+  and the ingest whitelist drops reads downstream as a field Lever never
+  supplied, and that is how 3,570 listings arrived with no location.
+  """
+  def to_listing_payload(posting, site, company_name) when is_map(posting) do
+    jd_text =
+      posting["descriptionPlain"] || posting["descriptionBodyPlain"] || posting["openingPlain"] ||
+        ""
 
     salary_range =
       case posting["salaryRange"] do
         %{"min" => min, "max" => max} when is_number(min) and is_number(max) ->
-          %{"min" => round(min), "max" => round(max), "currency" => posting["salaryRange"]["currency"], "interval" => posting["salaryRange"]["interval"]}
+          %{
+            "min" => round(min),
+            "max" => round(max),
+            "currency" => posting["salaryRange"]["currency"],
+            "interval" => posting["salaryRange"]["interval"]
+          }
 
         _ ->
           nil
@@ -60,10 +74,31 @@ defmodule BotArmyJobApplications.Ingestion.LeverFetcher do
       "role_title" => posting["text"] || "Unknown",
       "jd_url" => posting["hostedUrl"],
       "jd_text" => jd_text,
+      "location" => location(get_in(posting, ["categories", "location"])),
       "salary_range" => salary_range,
       "discovered_at" => NaiveDateTime.utc_now() |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
     }
   end
+
+  @doc """
+  Lever states a place as one string ("Denver, CO", "Remote - US"), so the
+  remote flag is read out of the text.
+
+  Same shape as the Ashby fetcher's map, because the shortlist ranks on the
+  shape, not on which fetcher filled it.
+  """
+  def location(name) when is_binary(name) and name != "" do
+    remote? = Regex.match?(~r/\bremote\b/i, name)
+
+    %{
+      "name" => name,
+      "kind" => if(remote?, do: "Remote", else: "OnSite"),
+      "remote" => remote?,
+      "secondary" => []
+    }
+  end
+
+  def location(_), do: nil
 
   defp title_case(s) when is_binary(s) do
     s
