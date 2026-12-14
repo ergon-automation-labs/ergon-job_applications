@@ -349,7 +349,11 @@ defmodule BotArmyJobApplications.Handlers.ArtifactHandler do
         Logger.info("Initiated cover letter generation for application: #{application_id}")
         # Store the composed resume for later use
         resume_md =
-          format_resume_bullets(composed["roles"], composed["summary"], composed["skills"])
+          format_resume_bullets(
+            composed["roles"],
+            composed["summary"],
+            composed["skills_section"] || composed["skills"]
+          )
 
         BotArmyJobApplications.ApplicationServer.set_artifacts(
           application_id,

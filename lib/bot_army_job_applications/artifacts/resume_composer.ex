@@ -48,6 +48,7 @@ defmodule BotArmyJobApplications.ResumeComposer do
       "roles" => roles,
       "summary" => summary,
       "skills" => skills,
+      "skills_section" => fill_skills(skills, resume["skills"] || []),
       "coverage_score" => coverage_score,
       "matched_tags_count" => matched_tags,
       "total_tags_count" => length(jd_tags)
@@ -129,6 +130,8 @@ defmodule BotArmyJobApplications.ResumeComposer do
     end
   end
 
+  @skills_floor 8
+
   defp filter_and_score_skills(skills, jd_tags) do
     for skill <- skills,
         relevance = skill_relevance(skill, jd_tags),
@@ -140,6 +143,34 @@ defmodule BotArmyJobApplications.ResumeComposer do
     end
     |> Enum.sort_by(& &1["relevance_score"], :desc)
   end
+
+  # The filter keeps only the skills that *name* a posting tag, which is right for
+  # ordering and coverage and wrong as a document: a 26-technology resume scored
+  # against a posting whose tags are mostly languages it does not claim produced
+  # "## Skills\nAWS, Kubernetes" — two words where the source listed a stack.
+  #
+  # `skills` stays the matched set, because coverage counts it. `skills_section`
+  # is what a reader sees: matching skills lead, then the rest of the stack fills
+  # to a readable floor. Two keys because they answer two different questions.
+  defp fill_skills(selected, all_skills) do
+    if length(selected) >= @skills_floor do
+      selected
+    else
+      selected_names = MapSet.new(Enum.map(selected, &skill_name/1))
+
+      rest =
+        all_skills
+        |> Enum.reject(&MapSet.member?(selected_names, skill_name(&1)))
+        |> Enum.map(&Map.put(&1, "relevance_score", 0))
+        |> Enum.take(@skills_floor - length(selected))
+
+      selected ++ rest
+    end
+  end
+
+  defp skill_name(%{"name" => name}) when is_binary(name), do: name
+  defp skill_name(name) when is_binary(name), do: name
+  defp skill_name(_), do: ""
 
   defp count_matched_tags(roles, skills, jd_tags) do
     candidates =

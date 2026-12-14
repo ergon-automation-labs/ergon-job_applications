@@ -179,6 +179,21 @@ defmodule BotArmyJobApplications.ResumeComposerTest do
       assert Enum.map(result["skills"], & &1["name"]) == ["Kubernetes", "Terraform"]
     end
 
+    test "the skills a reader sees are the matched ones and then the rest of the stack", %{
+      resume: resume
+    } do
+      # Coverage counts `skills`. A document needs a stack: the operator sends
+      # this file to a hiring manager, and "AWS, Kubernetes" out of a 26-skill
+      # resume reads as a thin candidate rather than a filtered one.
+      result = BotArmyJobApplications.ResumeComposer.compose(resume, ["kubernetes", "terraform"])
+
+      section = Enum.map(result["skills_section"], & &1["name"])
+
+      assert Enum.take(section, 2) == ["Kubernetes", "Terraform"]
+      assert length(section) > 2
+      refute Enum.any?(Enum.drop(section, 2), &(&1 in ["Kubernetes", "Terraform"]))
+    end
+
     test "a bullet that names the tag sorts above one that does not", %{resume: resume} do
       result = BotArmyJobApplications.ResumeComposer.compose(resume, ["kubernetes"])
 
