@@ -195,7 +195,7 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   defp maybe_push_to_gtd(tenant_id, listing_id, listing, score, reason, resume_id, user_id) do
     if Application.get_env(:bot_army_job_applications, :enable_gtd_integration, true) do
       if score >= 0.80 and not (listing["gtd_pushed"] || false) do
-        publish_gtd_inbox_item(listing, score, reason, resume_id, tenant_id, user_id)
+        publish_gtd_task(listing, score, reason, resume_id, tenant_id, user_id)
         listing_store().update(tenant_id, listing_id, %{"gtd_pushed" => true})
       end
     end
@@ -564,27 +564,22 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
   end
 
   @doc """
-  Build the `gtd.inbox.add` event for a translation.
+  A `gtd.task.create` envelope for a paradigm translation.
 
-  Public so the payload can be asserted without a broker, because the shape is
-  the part that was wrong:
+  This was a `gtd.inbox.add` carrying one sentence —
+  `"🎯 Sovereign Signal: Acme — Platform Engineer. Match: …"` — which left GTD
+  to recover the company, the role and the match with an LLM call. The handler
+  already has all three, plus the detected pain and the attack plan; it states
+  them, and the task lands under one name every time.
 
-  - `gtd.inbox.add` requires **`raw_text`** (`BotArmyGtd.Handlers.InboxHandler`
-    rejects a payload without it as `{:missing_field, "raw_text"}`). This sent
-    `"item"`, so every sovereign signal was dropped at the GTD door with a
-    warning and no inbox row.
-  - `triggered_by` must be one of the `triggered_by.json` enum values;
-    `"job_bot"` is the one naming this bot. `"job_applications.paradigm_translator"`
-    was a description, not an enum member.
+  Public so the payload can be asserted without a broker. `triggered_by` must be
+  a member of the `triggered_by.json` enum; `"job_bot"` is the one naming this
+  bot, and `"job_applications.paradigm_translator"` was a description rather than
+  an enum member.
   """
   def sovereign_signal_event(listing, translation, tenant_id) do
-    company = listing["company"]
-    role = listing["role_title"]
-
-    message = "🎯 Sovereign Signal: #{company} — #{role}. Match: #{translation["paradigm_match"]}"
-
     %{
-      "event" => "gtd.inbox.add",
+      "event" => "gtd.task.create",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
@@ -593,16 +588,69 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       "schema_version" => "1.0",
       "tenant_id" => tenant_id,
       "payload" => %{
-        "raw_text" => message,
+        "title" => sovereign_signal_title(listing),
+        "description" => sovereign_signal_description(listing, translation),
+        # Inbox, not `next_action`: a signal is a fact about a listing, and a
+        # human decides whether it deserves the hours an application costs.
+        "status" => "inbox",
+        "priority" => "normal",
+        "project_id" => "_inbox",
+        "labels" => ["job_sovereign_signal"],
         "source" => "sovereign_signal",
         "source_metadata" => %{
           "listing_id" => listing["id"],
-          "attack_plan" => translation["attack_plan"],
-          "detected_pain" => translation["detected_pain"]
+          "company" => listing["company"],
+          "role" => listing["role_title"],
+          "paradigm_match" => translation["paradigm_match"],
+          "detected_pain" => translation["detected_pain"],
+          "attack_plan" => translation["attack_plan"]
         }
       }
     }
   end
+
+  @doc "The signal's title: whose role, and which door it came through."
+  @spec sovereign_signal_title(map()) :: String.t()
+  def sovereign_signal_title(listing) do
+    "Sovereign signal: #{listing["company"]} — #{listing["role_title"]}"
+  end
+
+  @doc """
+  The signal's body: the match, the pain it names, the plan, then the job page.
+
+  The plan is a map with `hook` / `solution` / `decree`; each present line is
+  kept, because the point of a sovereign signal is that a reader can act on the
+  plan without opening anything else.
+  """
+  @spec sovereign_signal_description(map(), map()) :: String.t()
+  def sovereign_signal_description(listing, translation) do
+    plan = translation["attack_plan"] || %{}
+    plan = if is_map(plan), do: plan, else: %{}
+
+    [
+      labelled("Match", translation["paradigm_match"]),
+      labelled("Detected pain", pains(translation["detected_pain"])),
+      labelled("Hook", plan["hook"]),
+      labelled("Solution", plan["solution"]),
+      labelled("Decree", plan["decree"]),
+      url_line(listing["jd_url"])
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp labelled(_label, nil), do: nil
+  defp labelled(_label, ""), do: nil
+  defp labelled(label, value) when is_binary(value), do: "#{label}: #{value}"
+  defp labelled(label, value), do: "#{label}: #{inspect(value)}"
+
+  defp pains(nil), do: ""
+  defp pains(pains) when is_list(pains), do: pains |> Enum.reject(&is_nil/1) |> Enum.join(", ")
+  defp pains(pain) when is_binary(pain), do: pain
+  defp pains(other), do: inspect(other)
+
+  defp url_line(url) when is_binary(url) and url != "", do: url
+  defp url_line(_url), do: nil
 
   def score_listing_async(_), do: :ok
 
@@ -929,15 +977,33 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
     if conn, do: Gnat.pub(conn, reply_to, response)
   end
 
-  defp publish_gtd_inbox_item(listing, score, reason, resume_id, tenant_id, user_id) do
-    company = listing["company"]
-    role = listing["role_title"]
-    score_percent = (score * 100) |> Float.round(0) |> trunc()
+  defp publish_gtd_task(listing, score, reason, resume_id, tenant_id, user_id) do
+    listing
+    |> gtd_task_event(score, reason, resume_id, tenant_id, user_id)
+    |> Publisher.publish()
+  end
 
-    message = "Job match: #{company} — #{role} (#{score_percent}% match). #{reason}"
+  @doc """
+  A `gtd.task.create` envelope for a listing the LLM scored above 0.80.
 
-    event = %{
-      "event" => "gtd.inbox.add",
+  This was a `gtd.inbox.add` carrying `"Job match: Acme — Platform Engineer
+  (84% match). <reason>"`, which cost a parse to recover facts the handler
+  already had, and let the parser name the task. It says them instead; the
+  reason the model gave is the description's first line, and the listing's URL
+  is the last.
+  """
+  @spec gtd_task_event(
+          map(),
+          number(),
+          String.t() | nil,
+          String.t() | nil,
+          String.t(),
+          String.t()
+        ) ::
+          map()
+  def gtd_task_event(listing, score, reason, resume_id, tenant_id, user_id) do
+    %{
+      "event" => "gtd.task.create",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
@@ -947,23 +1013,37 @@ defmodule BotArmyJobApplications.Handlers.RecommendationHandler do
       "tenant_id" => tenant_id,
       "user_id" => user_id,
       "payload" => %{
-        # GTD validates `raw_text` before anything else and logs `missing_field`
-        # when it is absent. This event said `item`, so every recommendation that
-        # cleared 0.80 was rejected by the inbox door while this side marked the
-        # listing `gtd_pushed` and moved on.
-        "raw_text" => message,
+        "title" => gtd_task_title(listing, score),
+        "description" => gtd_task_description(listing, reason),
+        "status" => "inbox",
+        "priority" => "normal",
+        "project_id" => "_inbox",
+        "labels" => ["job_recommendation"],
         "source" => "job_recommendation",
         "source_metadata" => %{
           "listing_id" => listing["id"],
           "resume_id" => resume_id,
-          "company" => company,
-          "role" => role,
+          "company" => listing["company"],
+          "role" => listing["role_title"],
           "score" => score
         }
       }
     }
+  end
 
-    Publisher.publish(event)
+  @doc "The recommendation's title: the role, and how strongly the model rated it."
+  @spec gtd_task_title(map(), number()) :: String.t()
+  def gtd_task_title(listing, score) do
+    percent = (score * 100) |> Float.round(0) |> trunc()
+    "Job match: #{listing["company"]} — #{listing["role_title"]} (#{percent}%)"
+  end
+
+  @doc "The recommendation's body: the model's reason, then the job page."
+  @spec gtd_task_description(map(), String.t() | nil) :: String.t()
+  def gtd_task_description(listing, reason) do
+    [reason, url_line(listing["jd_url"])]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n")
   end
 
   defp publish_recommendation_scored(listing, score, reason, tenant_id, user_id) do

@@ -174,33 +174,106 @@ defmodule BotArmyJobApplications.RadarContractTest do
     @listing %{
       "id" => "83a5afaa-a7c8-4df8-80dd-50f47cf992fb",
       "company" => "Acme",
-      "role_title" => "Platform Engineer"
+      "role_title" => "Platform Engineer",
+      "jd_url" => "https://example.com/jobs/1"
     }
 
     @translation %{
       "paradigm_match" => "A Sovereign Architect in disguise",
-      "detected_pain" => ["Manual deploys"],
+      "detected_pain" => ["Manual deploys", "No runbooks"],
       "attack_plan" => %{"hook" => "h", "solution" => "s", "decree" => "d"}
     }
 
     defp signal, do: RecommendationHandler.sovereign_signal_event(@listing, @translation, "t1")
 
-    test "carries raw_text, which is the field gtd.inbox.add requires" do
+    test "creates a task rather than a note for a parser" do
+      assert signal()["event"] == "gtd.task.create"
+      assert Publisher.derive_subject("gtd.task.create") == "gtd.task.create"
+    end
+
+    test "carries a title the producer composed, naming the company and the role" do
+      title = signal()["payload"]["title"]
+      assert title == "Sovereign signal: Acme — Platform Engineer"
+      refute Map.has_key?(signal()["payload"], "raw_text")
+    end
+
+    test "the description states the match, the pain, the plan and the job page" do
+      description = signal()["payload"]["description"]
+      assert description =~ "Match: A Sovereign Architect in disguise"
+      assert description =~ "Detected pain: Manual deploys, No runbooks"
+      assert description =~ "Hook: h"
+      assert description =~ "Solution: s"
+      assert description =~ "Decree: d"
+      assert description =~ "https://example.com/jobs/1"
+    end
+
+    test "lands in the inbox, under the signal's own source" do
       payload = signal()["payload"]
-      assert is_binary(payload["raw_text"])
-      assert payload["raw_text"] =~ "Acme"
-      refute Map.has_key?(payload, "item")
+      assert payload["status"] == "inbox"
+      assert payload["project_id"] == "_inbox"
+      assert payload["labels"] == ["job_sovereign_signal"]
+      assert payload["source"] == "sovereign_signal"
     end
 
     test "triggered_by is a member of the envelope enum" do
       assert signal()["triggered_by"] == "job_bot"
     end
 
-    test "names the domain and keeps the plan for the reader" do
-      payload = signal()["payload"]
-      assert payload["source"] == "sovereign_signal"
-      assert payload["source_metadata"]["listing_id"] == @listing["id"]
-      assert payload["source_metadata"]["attack_plan"]["decree"] == "d"
+    test "keeps the plan and the listing id for the reader" do
+      metadata = signal()["payload"]["source_metadata"]
+      assert metadata["listing_id"] == @listing["id"]
+      assert metadata["company"] == "Acme"
+      assert metadata["role"] == "Platform Engineer"
+      assert metadata["attack_plan"]["decree"] == "d"
+      assert metadata["detected_pain"] == ["Manual deploys", "No runbooks"]
+    end
+
+    test "a translation with no plan or pains still produces a task body" do
+      description =
+        RecommendationHandler.sovereign_signal_description(@listing, %{
+          "paradigm_match" => "m"
+        })
+
+      assert description == "Match: m\nhttps://example.com/jobs/1"
+    end
+  end
+
+  describe "gtd_task_event/6 — a scored recommendation's task" do
+    @scored %{
+      "id" => "83a5afaa-a7c8-4df8-80dd-50f47cf992fb",
+      "company" => "Cohere",
+      "role_title" => "Staff Engineer",
+      "jd_url" => "https://example.com/cohere"
+    }
+
+    defp recommendation,
+      do: RecommendationHandler.gtd_task_event(@scored, 0.842, "Strong fit", "r1", "t1", "u1")
+
+    test "creates a task with a title carrying the score" do
+      assert recommendation()["event"] == "gtd.task.create"
+      assert recommendation()["payload"]["title"] == "Job match: Cohere — Staff Engineer (84%)"
+    end
+
+    test "the description is the model's reason then the job page" do
+      assert recommendation()["payload"]["description"] ==
+               "Strong fit\nhttps://example.com/cohere"
+    end
+
+    test "a listing with no url gets the reason alone, and no reason gets the url" do
+      no_url = Map.put(@scored, "jd_url", nil)
+
+      assert RecommendationHandler.gtd_task_description(no_url, "Strong fit") == "Strong fit"
+
+      assert RecommendationHandler.gtd_task_description(@scored, nil) ==
+               "https://example.com/cohere"
+    end
+
+    test "keeps the resume and the score for traceability" do
+      metadata = recommendation()["payload"]["source_metadata"]
+      assert metadata["listing_id"] == @scored["id"]
+      assert metadata["resume_id"] == "r1"
+      assert metadata["score"] == 0.842
+      assert recommendation()["payload"]["labels"] == ["job_recommendation"]
     end
   end
 
