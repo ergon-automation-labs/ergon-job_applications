@@ -34,7 +34,9 @@ defmodule BotArmyJobApplications.Handlers.InterviewPrepHandler do
   def handle_request(message, reply_to \\ nil, conn \\ nil)
 
   def handle_request(message, _reply_to, _conn) when is_map(message) do
-    %{tenant_id: tenant_id, user_id: _user_id} = BotArmyLibraryCore.Tenant.extract_context(message)
+    %{tenant_id: tenant_id, user_id: _user_id} =
+      BotArmyLibraryCore.Tenant.extract_context(message)
+
     payload = message["payload"] || %{}
     application_id = payload["application_id"]
 
@@ -99,7 +101,8 @@ defmodule BotArmyJobApplications.Handlers.InterviewPrepHandler do
     updated_artifacts =
       Map.merge(existing_artifacts, %{
         "interview_prep_md" => prep_text,
-        "interview_prep_at" => NaiveDateTime.utc_now() |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
+        "interview_prep_at" =>
+          NaiveDateTime.utc_now() |> BotArmyLibraryRuntime.Timestamp.utc_iso8601()
       })
 
     case application_store().update(tenant_id, application_id, %{
@@ -255,12 +258,20 @@ defmodule BotArmyJobApplications.Handlers.InterviewPrepHandler do
     Publisher.publish(event)
   end
 
-  defp publish_gtd_prep_task(application, tenant_id, user_id) do
+  @doc """
+  A `gtd.task.create` envelope saying the interview prep is ready.
+
+  This was a `gtd.inbox.add` with `title` / `context` and no `raw_text`, which
+  that door rejects as `{:missing_field, "raw_text"}`; no prep task was ever
+  created. The prep text lives in the application view, so the task says so and
+  points back at the application.
+  """
+  def gtd_prep_task_event(application, tenant_id, user_id) do
     company = application["company"]
     role_title = application["role_title"]
 
-    event = %{
-      "event" => "gtd.inbox.add",
+    %{
+      "event" => "gtd.task.create",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
@@ -271,16 +282,30 @@ defmodule BotArmyJobApplications.Handlers.InterviewPrepHandler do
       "user_id" => user_id,
       "payload" => %{
         "title" => "Interview prep ready: #{company} — #{role_title}",
+        "description" =>
+          "Read the prep for #{company} — #{role_title} before the call. " <>
+            "It is stored on the application.",
+        "status" => "inbox",
+        "priority" => "normal",
         "context" => "recruiting",
+        "project_id" => "_inbox",
+        "labels" => ["job_interview_prep"],
         "source" => "job_applications_bot",
         "source_metadata" => %{
           "application_id" => application["id"],
+          "listing_id" => application["listing_id"],
+          "company" => company,
+          "role" => role_title,
           "type" => "interview_prep"
         }
       }
     }
+  end
 
-    Publisher.publish(event)
+  defp publish_gtd_prep_task(application, tenant_id, user_id) do
+    application
+    |> gtd_prep_task_event(tenant_id, user_id)
+    |> Publisher.publish()
   end
 
   defp application_store do

@@ -408,54 +408,87 @@ defmodule BotArmyJobApplications.Handlers.ApplicationHandler do
     Publisher.publish(event)
   end
 
-  defp create_gtd_task(application, state) do
-    # Create a GTD task for the application milestone
-    task_title =
-      case state do
-        "phone_screen" ->
-          "Phone screen: #{application["company"]} - #{application["role_title"]}"
+  @doc """
+  A `gtd.task.create` envelope for an application milestone.
 
-        "technical" ->
-          "Technical interview: #{application["company"]} - #{application["role_title"]}"
+  This was a `gtd.inbox.add` whose payload carried `title` and `context` and no
+  `raw_text` — the one field that door validates first — so GTD answered
+  `{:missing_field, "raw_text"}` and dropped every phone-screen, technical,
+  offer and follow-up task. Air's gtd log holds 25 such rejections.
 
-        "offer" ->
-          "Offer negotiation: #{application["company"]} - #{application["role_title"]}"
-
-        _ ->
-          "Follow up: #{application["company"]} - #{application["role_title"]}"
-      end
-
-    task_context =
-      case state do
-        "phone_screen" -> "recruiting"
-        "technical" -> "recruiting"
-        "offer" -> "recruiting"
-        _ -> "inbox"
-      end
-
-    gtd_payload = %{
-      "title" => task_title,
-      "context" => task_context,
-      "source" => "job_applications_bot",
-      "source_metadata" => %{
-        "application_id" => application["id"],
-        "state" => state
-      }
-    }
-
-    # Publish to GTD bot inbox
-    gtd_event = %{
-      "event" => "gtd.inbox.add",
+  The milestone is a task with a name, not a sentence to parse: it says what
+  happened, for whom, and points back at the application.
+  """
+  def gtd_milestone_event(application, state) do
+    %{
+      "event" => "gtd.task.create",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
       "source_node" => get_node_name(),
       "triggered_by" => "job_applications.bot",
       "schema_version" => "1.0",
-      "payload" => gtd_payload
+      "tenant_id" => application["tenant_id"],
+      "user_id" => application["user_id"],
+      "payload" => %{
+        "title" => gtd_milestone_title(application, state),
+        "description" => gtd_milestone_description(application, state),
+        "status" => "inbox",
+        "priority" => "normal",
+        "context" => gtd_milestone_context(state),
+        "project_id" => "_inbox",
+        "labels" => ["job_followup"],
+        "source" => "job_applications_bot",
+        "source_metadata" => %{
+          "application_id" => application["id"],
+          "listing_id" => application["listing_id"],
+          "company" => application["company"],
+          "role" => application["role_title"],
+          "state" => state
+        }
+      }
     }
+  end
 
-    Publisher.publish(gtd_event)
+  defp create_gtd_task(application, state) do
+    application |> gtd_milestone_event(state) |> Publisher.publish()
+  end
+
+  defp gtd_milestone_title(application, state) do
+    company = application["company"]
+    role_title = application["role_title"]
+
+    case state do
+      "phone_screen" ->
+        "Phone screen: #{company} - #{role_title}"
+
+      "technical" ->
+        "Technical interview: #{company} - #{role_title}"
+
+      "offer" ->
+        "Offer negotiation: #{company} - #{role_title}"
+
+      _ ->
+        "Follow up: #{company} - #{role_title}"
+    end
+  end
+
+  defp gtd_milestone_context(state) do
+    case state do
+      "phone_screen" -> "recruiting"
+      "technical" -> "recruiting"
+      "offer" -> "recruiting"
+      _ -> "inbox"
+    end
+  end
+
+  defp gtd_milestone_description(application, state) do
+    [
+      "Reached #{state} on #{application["company"]} — #{application["role_title"]}",
+      application["jd_url"]
+    ]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n")
   end
 
   defp is_valid_for_gtd?(application) do

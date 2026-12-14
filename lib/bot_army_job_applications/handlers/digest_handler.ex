@@ -16,7 +16,11 @@ defmodule BotArmyJobApplications.Handlers.DigestHandler do
   @stale_days 7
 
   def application_store do
-    Application.get_env(:bot_army_job_applications, :application_store, BotArmyJobApplications.ApplicationStore)
+    Application.get_env(
+      :bot_army_job_applications,
+      :application_store,
+      BotArmyJobApplications.ApplicationStore
+    )
   end
 
   @doc """
@@ -53,6 +57,7 @@ defmodule BotArmyJobApplications.Handlers.DigestHandler do
   """
   def handle_request(message) do
     %{tenant_id: tenant_id, user_id: user_id} = BotArmyLibraryCore.Tenant.extract_context(message)
+
     case application_store().list(tenant_id) do
       {:ok, apps} ->
         digest = build_digest(apps)
@@ -194,19 +199,22 @@ defmodule BotArmyJobApplications.Handlers.DigestHandler do
 
   defp parse_iso8601(_), do: :error
 
-  defp publish_gtd_digest(digest, tenant_id, user_id) do
-    active = digest["total_active"]
+  @doc """
+  A `gtd.task.create` envelope for the weekly job-search digest — when the digest
+  names something to act on.
+
+  This was a `gtd.inbox.add` with `title` / `context` and no `raw_text`, which
+  that door rejects as `{:missing_field, "raw_text"}`; no digest task was ever
+  created. It also had no action in it: "Job search: 12 active" is a report.
+  A digest earns a task when it names signals to review or applications that
+  have stalled, and the title says which.
+  """
+  def gtd_digest_event(digest, tenant_id, user_id) do
     signals = length(digest["pending_signals"] || [])
     stalled_count = length(digest["stalled"] || [])
 
-    title_parts = ["Job search: #{active} active"]
-    title_parts = if signals > 0, do: title_parts ++ ["#{signals} signal(s) to review"], else: title_parts
-    title_parts = if stalled_count > 0, do: title_parts ++ ["#{stalled_count} stalled"], else: title_parts
-
-    title = Enum.join(title_parts, " · ")
-
-    gtd_event = %{
-      "event" => "gtd.inbox.add",
+    %{
+      "event" => "gtd.task.create",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
       "source" => "bot_army_job_applications",
@@ -216,8 +224,15 @@ defmodule BotArmyJobApplications.Handlers.DigestHandler do
       "tenant_id" => tenant_id,
       "user_id" => user_id,
       "payload" => %{
-        "title" => title,
+        "title" => gtd_digest_title(signals, stalled_count),
+        "description" =>
+          "#{digest["total_active"]} application(s) active: " <>
+            "#{signals} signal(s) to review, #{stalled_count} stalled.",
+        "status" => "inbox",
+        "priority" => "normal",
         "context" => "recruiting",
+        "project_id" => "_inbox",
+        "labels" => ["job_digest"],
         "source" => "job_applications_bot",
         "source_metadata" => %{
           "digest" => true,
@@ -228,8 +243,35 @@ defmodule BotArmyJobApplications.Handlers.DigestHandler do
         }
       }
     }
+  end
 
-    BotArmyJobApplications.NATS.Publisher.publish(gtd_event)
+  @doc "The digest task's title: only the parts that ask for a decision."
+  def gtd_digest_title(signals, stalled_count) do
+    parts =
+      [
+        if(signals > 0, do: "Review #{signals} signal(s)"),
+        if(stalled_count > 0, do: "#{stalled_count} application(s) stalled")
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    case parts do
+      [] -> "Job search review"
+      _ -> Enum.join(parts, " · ")
+    end
+  end
+
+  defp publish_gtd_digest(digest, tenant_id, user_id) do
+    signals = length(digest["pending_signals"] || [])
+    stalled_count = length(digest["stalled"] || [])
+
+    # A digest with nothing to decide is a report, and a report is not a task.
+    if signals > 0 or stalled_count > 0 do
+      digest
+      |> gtd_digest_event(tenant_id, user_id)
+      |> BotArmyJobApplications.NATS.Publisher.publish()
+    else
+      Logger.debug("publish_gtd_digest: nothing to act on, no task created")
+    end
   end
 
   defp get_node_name do
