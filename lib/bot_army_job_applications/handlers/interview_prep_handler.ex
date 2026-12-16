@@ -37,6 +37,7 @@ defmodule BotArmyJobApplications.Handlers.InterviewPrepHandler do
     %{tenant_id: tenant_id, user_id: _user_id} =
       BotArmyLibraryCore.Tenant.extract_context(message)
 
+    event_id = message["event_id"]
     payload = message["payload"] || %{}
     application_id = payload["application_id"]
 
@@ -50,14 +51,22 @@ defmodule BotArmyJobApplications.Handlers.InterviewPrepHandler do
 
               {:error, reason} ->
                 Logger.warning("Could not fetch resume for interview prep: #{inspect(reason)}")
+
+                Publisher.publish_error(
+                  event_id,
+                  reason,
+                  "No default resume to write prep from. Add one at /resume first."
+                )
             end
 
           {:error, reason} ->
             Logger.error("Could not fetch application for interview prep: #{inspect(reason)}")
+            Publisher.publish_error(event_id, reason, "Application not found")
         end
 
       {:error, reason} ->
         Logger.warning("Invalid interview prep request: #{inspect(reason)}")
+        Publisher.publish_error(event_id, reason, "Invalid interview prep request")
     end
 
     :ok

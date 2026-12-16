@@ -140,7 +140,18 @@ defmodule BotArmyJobApplications.NATS.Publisher do
   Publish an error event.
   """
   def publish_error(event_id, reason, message) do
-    error_event = %{
+    publish(error_event(event_id, reason, message))
+  end
+
+  @doc """
+  The `job.error` envelope, built but not sent.
+
+  `triggered_by_event_id` is the whole point of it: a page that published a
+  request recognises its own refusal by that id and nothing else, so the shape is
+  worth a test that does not need a broker.
+  """
+  def error_event(event_id, reason, message) do
+    %{
       "event" => "job.error",
       "event_id" => UUID.uuid4() |> to_string(),
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -154,8 +165,6 @@ defmodule BotArmyJobApplications.NATS.Publisher do
         "triggered_by_event_id" => event_id
       }
     }
-
-    publish(error_event)
   end
 
   # Private functions

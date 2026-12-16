@@ -55,6 +55,84 @@ defmodule BotArmyJobApplications.NATS.Consumer do
       type: :request_reply,
       description: "Push the top-ranked listings into the GTD inbox"
     },
+    %{
+      subject: "events.job.application.created",
+      type: :publish,
+      description: "Application created"
+    },
+    %{
+      subject: "events.job.application.state.updated",
+      type: :publish,
+      description: "Application state updated"
+    },
+    %{
+      subject: "events.job.application.artifact.result",
+      type: :publish,
+      description: "Artifact result"
+    },
+    %{
+      subject: "events.job.application.resume_variant.result",
+      type: :publish,
+      description: "Resume variant result"
+    },
+    %{
+      subject: "events.job.application.cover_letter.result",
+      type: :publish,
+      description: "Cover letter result"
+    },
+    %{
+      subject: "events.job.application.interview_prep.result",
+      type: :publish,
+      description: "Interview prep result"
+    },
+    %{
+      subject: "events.job.application.ranked",
+      type: :publish,
+      description: "Application ranked"
+    },
+    %{
+      subject: "events.job.application.signal.detected",
+      type: :publish,
+      description: "Signal detected"
+    },
+    %{
+      subject: "events.job.application.signal.cleared",
+      type: :publish,
+      description: "Signal cleared"
+    },
+    %{
+      subject: "events.job.application.digest.ready",
+      type: :publish,
+      description: "Digest ready"
+    },
+    %{subject: "job.listings.ingest", type: :publish, description: "Listing ingest"},
+    %{subject: "events.job.listings.new", type: :publish, description: "New listing found"},
+    %{
+      subject: "events.job.listing.recommendation_scored",
+      type: :publish,
+      description: "Listing scored"
+    },
+    %{
+      subject: "events.job.listing.synthesized",
+      type: :publish,
+      description: "Listing synthesized"
+    },
+    %{subject: "events.job.listings.rescored", type: :publish, description: "Listings rescored"},
+    %{subject: "events.job.resume.created", type: :publish, description: "Resume created"},
+    %{
+      subject: "events.job.resume.parse.failed",
+      type: :publish,
+      description: "Resume parse failed"
+    },
+    %{subject: "events.job.error", type: :publish, description: "Job application error"},
+    %{subject: "llm.prompt.submit", type: :publish, description: "LLM prompt submission"},
+    %{subject: "gtd.inbox.add", type: :publish, description: "Add to GTD inbox"},
+    %{subject: "gtd.task.create", type: :publish, description: "Create GTD task"},
+    %{
+      subject: "events.job_applications.snapshot",
+      type: :publish,
+      description: "TUI snapshot event"
+    },
     %{subject: "job.listing.get", type: :request_reply, description: "Get listing"},
     %{
       subject: "job.listing.synthesize",
