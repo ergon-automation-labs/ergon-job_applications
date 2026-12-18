@@ -38,4 +38,43 @@ defmodule BotArmyJobApplications.Ingestion.WorkerTickTest do
       assert budget <= 600_000
     end
   end
+
+  describe "fetch_with_budget/4 progress" do
+    alias BotArmyLibraryRuntime.Progress
+
+    setup do
+      Progress.clear()
+      on_exit(&Progress.clear/0)
+    end
+
+    defp ingestion do
+      case Progress.snapshot() do
+        nil -> nil
+        snap -> snap["workers"]["ingestion"]
+      end
+    end
+
+    test "a cycle that finishes inside the budget is progress, on the interval's cadence" do
+      assert Worker.fetch_with_budget([:board], @six_hours, fn _ -> [[]] end, 1_000) == [[]]
+      assert ingestion()["cadence_seconds"] == 21_600
+      assert ingestion()["last_progress_at"]
+    end
+
+    test "a cycle the budget kills is not progress" do
+      assert Worker.fetch_with_budget([:board], @six_hours, fn _ -> Process.sleep(500) end, 20) ==
+               []
+
+      assert ingestion() == nil
+    end
+
+    test "no boards configured is not progress" do
+      assert Worker.fetch_with_budget([], @six_hours) == []
+      assert ingestion() == nil
+    end
+
+    test "a manual-only worker (interval 0) touches without declaring a cadence" do
+      Worker.fetch_with_budget([:board], 0, fn _ -> [] end, 1_000)
+      refute Map.has_key?(ingestion(), "cadence_seconds")
+    end
+  end
 end

@@ -84,13 +84,13 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
 
   @impl true
   def handle_cast(:fetch, state) do
-    fetch_with_budget(state.boards)
+    fetch_with_budget(state.boards, state.interval_ms)
     {:noreply, state}
   end
 
   @impl true
   def handle_info(:tick, state) do
-    fetch_with_budget(state.boards)
+    fetch_with_budget(state.boards, state.interval_ms)
 
     if state.interval_ms > 0 do
       Process.send_after(self(), :tick, state.interval_ms)
@@ -99,16 +99,28 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
     {:noreply, state}
   end
 
-  defp fetch_with_budget([]) do
+  # Progress is a cycle that finished inside the budget. A budget kill, a crash, or no boards
+  # at all is not progress, so `make stuck-check` marks the worker STUCK after two intervals
+  # of them. A cycle where every board errored still counts: the fetch ran to its end.
+  @doc false
+  def fetch_with_budget(
+        boards,
+        interval_ms,
+        run \\ &run_fetch_all/1,
+        budget_ms \\ @fetch_budget_ms
+      )
+
+  def fetch_with_budget([], _interval_ms, _run, _budget_ms) do
     Logger.info("Ingestion fetch skipped: no boards configured")
     []
   end
 
-  defp fetch_with_budget(boards) do
-    task = Task.async(fn -> run_fetch_all(boards) end)
+  def fetch_with_budget(boards, interval_ms, run, budget_ms) do
+    task = Task.async(fn -> run.(boards) end)
 
-    case Task.yield(task, @fetch_budget_ms) || Task.shutdown(task, :brutal_kill) do
+    case Task.yield(task, budget_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, results} ->
+        record_cycle(interval_ms)
         results
 
       {:exit, reason} ->
@@ -120,13 +132,19 @@ defmodule BotArmyJobApplications.Ingestion.Worker do
 
       nil ->
         Logger.warning(
-          "Ingestion fetch exceeded #{div(@fetch_budget_ms, 1000)}s and was killed " <>
+          "Ingestion fetch exceeded #{div(budget_ms, 1000)}s and was killed " <>
             "(#{length(boards)} board(s) attempted); the worker stays responsive and retries on the next tick"
         )
 
         []
     end
   end
+
+  defp record_cycle(interval_ms) when interval_ms > 0 do
+    BotArmyLibraryRuntime.Progress.touch(:ingestion, cadence_seconds: div(interval_ms, 1000))
+  end
+
+  defp record_cycle(_interval_ms), do: BotArmyLibraryRuntime.Progress.touch(:ingestion)
 
   defp run_fetch_all(boards) do
     Logger.info("Ingestion fetch starting for #{length(boards)} board(s)")
