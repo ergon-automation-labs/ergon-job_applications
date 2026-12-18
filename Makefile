@@ -2,56 +2,9 @@ SCRIPTS_DIRECTORY ?= $(abspath $(CURDIR)/../scripts)
 
 .PHONY: test-handlers test-stores test-nats test-integration test-full setup help deps test credo dialyzer coverage check format clean release publish-release publish-release-docker setup-hooks setup-db reset-db logs logs-server discover-boards discover-boards-yaml sync-boards sync-boards-dry-run scan scan-listings build build-docker build-native test-docker test-native start stop restart logs-all git-push push-and-publish sync-release-version deploy pre-push-cleanup
 
-help:
-	@echo "BotArmyJobApplications - Job Applications Bot"
-	@echo ""
-	@echo "Portable Distribution (works anywhere with Docker):"
-	@echo "  make build           - Docker build (default, recommended)"
-	@echo "  make build-native    - Local Elixir/Mix build (requires Elixir 1.14+)"
-	@echo "  make test-docker     - Run tests in Docker"
-	@echo "  make start           - Start all services (docker compose up -d)"
-	@echo "  make stop            - Stop all services"
-	@echo "  make logs            - Watch Docker service logs (compose)"
-	@echo "  make logs-server     - Tail deployed server log with grc (/var/log/bot_army/job_applications.log)"
-	@echo ""
-	@echo "Setup commands (personal development):"
-	@echo "  make setup           - Set up project (deps.get + git hooks + database)"
-	@echo "  make setup-hooks     - Install git hooks for pre-push validation"
-	@echo "  make setup-db        - Create and migrate test database (required for testing)"
-	@echo "  make reset-db        - Drop and recreate test database (useful for troubleshooting)"
-	@echo ""
-	@echo "Development commands:"
-	@echo "  make test            - Run all tests"
-	@echo "  make test-native     - Run tests locally (requires Elixir + PostgreSQL)"
-	@echo "  make credo           - Run linter"
-	@echo "  make dialyzer        - Run static analysis"
-	@echo "  make coverage        - Run tests with coverage"
-	@echo "  make check           - Run all checks (test, credo, dialyzer)"
-	@echo "  make format          - Format Elixir code"
-	@echo "  make clean           - Clean build artifacts"
-	@echo ""
-	@echo "Job discovery & ingestion commands:"
-	@echo "  make discover-boards      - Discover active job boards on Greenhouse/Lever"
-	@echo "  make discover-boards-yaml - Generate YAML config for discovered boards"
-	@echo "  make sync-boards          - Discover boards + auto-update Salt pillar + commit"
-	@echo "  make sync-boards-dry-run  - Preview board discovery (no changes)"
-	@echo "  make scan-listings        - Scan and ingest jobs from configured boards"
-	@echo "  make scan                 - Full discovery + scan (all at once)"
-	@echo ""
-	@echo "Release commands:"
-	@echo "  make release         - Build OTP release locally"
-	@echo "  make publish-release - Build, package, and publish to GitHub"
-	@echo ""
-	@echo "Deployment:"
-	@echo "  make deploy          - Deploy to production (requires published release)"
-	@echo ""
-	@echo "Normal workflow:"
-	@echo "  git push             - Fast compile+test validation"
-	@echo "  make push-and-publish - Push then publish release asset"
-	@echo "  make deploy          - Deploy to production"
-	@echo ""
 
-setup: init deps setup-hooks setup-db
+##@ Setup commands (personal development)
+setup: init deps setup-hooks setup-db ## Set up project (deps.get + git hooks + database)
 	@echo "✓ Setup complete!"
 	@echo ""
 	@echo "Next steps:"
@@ -60,13 +13,13 @@ setup: init deps setup-hooks setup-db
 	@echo "  3. Start developing!"
 	@echo ""
 
-setup-db:
+setup-db: ## Create and migrate test database (required for testing)
 	@echo "Setting up test database..."
 	@MIX_ENV=test $(MIX) ecto.create || true
 	@MIX_ENV=test $(MIX) ecto.migrate
 	@echo "✓ Test database created and migrations applied"
 
-reset-db:
+reset-db: ## Drop and recreate test database (useful for troubleshooting)
 	@echo "⚠️  Resetting test database (dropping and recreating)..."
 	@MIX_ENV=test $(MIX) ecto.drop || true
 	@MIX_ENV=test $(MIX) ecto.create
@@ -103,19 +56,20 @@ test-integration:
 test-full:
 	$(MIX) test --include integration --include nats_live --trace
 
-dialyzer: deps
+##@ Development commands
+dialyzer: deps ## Run static analysis
 	$(MIX) dialyzer
 
-coverage:
+coverage: ## Run tests with coverage
 	$(MIX) coveralls
 
-check: test credo
+check: test credo ## Run all checks (test, credo, dialyzer)
 	@echo "All checks passed!"
 
-format:
+format: ## Format Elixir code
 	$(MIX) format
 
-clean:
+clean: ## Clean build artifacts
 	$(MIX) clean
 	rm -rf _build cover
 
@@ -124,34 +78,35 @@ clean:
 # ============================================================================
 
 # Default: Docker build (works everywhere, no local Elixir required)
-build: build-docker
+##@ Portable Distribution (works anywhere with Docker)
+build: build-docker ## Docker build (default, recommended)
 
 build-docker:
 	@echo "Building Job Applications bot with Docker..."
 	docker compose build job_applications
 
 # Bare-metal: local Elixir toolchain (requires Elixir 1.14+)
-build-native: deps
+build-native: deps ## Local Elixir/Mix build (requires Elixir 1.14+)
 	@echo "Building with local Elixir (Mix)..."
 	$(MIX) compile
 
 # Run tests (native Mix, same as other bots)
-test:
+test: ## Run all tests
 	$(MIX) test
 
-test-docker:
+test-docker: ## Run tests in Docker
 	@echo "Running tests with Docker..."
 	docker compose run --rm job_applications mix test
 
-test-native: test
+test-native: test ## Run tests locally (requires Elixir + PostgreSQL)
 
 # Docker Compose stack (all services: NATS, Postgres, bot, etc.)
-start:
+start: ## Start all services (docker compose up -d)
 	@echo "Starting Job Applications stack..."
 	docker compose up -d
 	@echo "Services starting. View logs with: make logs"
 
-stop:
+stop: ## Stop all services
 	@echo "Stopping Job Applications stack..."
 	docker compose down
 
@@ -159,22 +114,24 @@ restart:
 	docker compose restart
 
 
-push-and-publish: git-push publish-release
+##@ Normal workflow
+push-and-publish: git-push publish-release ## Push then publish release asset
 
-logs:
+logs: ## Watch Docker service logs (compose)
 	docker compose logs -f job_applications
 
 logs-all:
 	docker compose logs -f
 
-logs-server:
+logs-server: ## Tail deployed server log with grc (/var/log/bot_army/job_applications.log)
 	@$(SCRIPTS_DIRECTORY)/tail_bot_log.sh
 
 # ============================================================================
 # Release & Deployment (personal/internal only)
 # ============================================================================
 
-release: check
+##@ Release commands
+release: check ## Build OTP release locally
 	@echo "==============================================="
 	@echo "Building OTP release"
 	@echo "==============================================="
@@ -196,7 +153,7 @@ sync-release-version:
 	echo "$$VERSION" > .release-published; \
 	echo "✅ Synced release version: v$$VERSION ($$TIMESTAMP)"
 
-publish-release:
+publish-release: ## Build, package, and publish to GitHub
 	@set -e; \
 	VERSION=$$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p' mix.exs | head -n 1); \
 	if [ -z "$$VERSION" ]; then \
@@ -261,7 +218,8 @@ publish-release:
 	fi; \
 	echo ""
 
-discover-boards:
+##@ Job discovery & ingestion commands
+discover-boards: ## Discover active job boards on Greenhouse/Lever
 	@echo "==============================================="
 	@echo "Discovering job boards (Greenhouse/Lever)"
 	@echo "==============================================="
@@ -273,7 +231,7 @@ discover-boards:
 	@echo "  make sync-boards"
 	@echo ""
 
-discover-boards-yaml:
+discover-boards-yaml: ## Generate YAML config for discovered boards
 	@echo "==============================================="
 	@echo "Discovering job boards (YAML format)"
 	@echo "==============================================="
@@ -286,7 +244,7 @@ discover-boards-yaml:
 	@echo "  make sync-boards"
 	@echo ""
 
-sync-boards:
+sync-boards: ## Discover boards + auto-update Salt pillar + commit
 	@echo "==============================================="
 	@echo "Syncing discovered boards to Salt pillar"
 	@echo "==============================================="
@@ -299,7 +257,7 @@ sync-boards:
 	@echo "  make deploy-bot BOT=job_applications"
 	@echo ""
 
-sync-boards-dry-run:
+sync-boards-dry-run: ## Preview board discovery (no changes)
 	@echo "==============================================="
 	@echo "Preview board discovery (no changes)"
 	@echo "==============================================="
@@ -307,7 +265,7 @@ sync-boards-dry-run:
 	$(MIX) job_applications.sync_boards_to_salt --dry-run
 	@echo ""
 
-scan-listings:
+scan-listings: ## Scan and ingest jobs from configured boards
 	@echo "==============================================="
 	@echo "Triggering job listing scan via NATS"
 	@echo "==============================================="
@@ -330,7 +288,7 @@ list-listings:
 	nats request --server nats://localhost:4222 job.listings.list '{}' --timeout 5s | jq '.listings | length as $$count | "Found \($$count) listings:" , (.[] | "\(.company) — \(.role_title)")'
 	@echo ""
 
-scan: discover-boards scan-listings
+scan: discover-boards scan-listings ## Full discovery + scan (all at once)
 	@echo "==============================================="
 	@echo "✓ Job discovery and scan requests submitted"
 	@echo "==============================================="
@@ -340,7 +298,8 @@ scan: discover-boards scan-listings
 	@echo "  View discovered listings: make list-listings"
 	@echo ""
 
-deploy:
+##@ Deployment
+deploy: ## Deploy to production (requires published release)
 	@echo "Deploying job_applications to production..."
 	@cd ~/code/elixir_bots && make deploy-bot BOT=job_applications
 
@@ -361,3 +320,4 @@ $(warning bot_army_infra not found at $(BOT_ARMY_COMMON_MK) - shared targets una
 else
 include $(BOT_ARMY_COMMON_MK)
 endif
+HELP_TITLE := BotArmyJobApplications - Job Applications Bot
