@@ -59,3 +59,25 @@ infra:
   Datadog: {slug: datadog, platform: greenhouse}
   Lacework: {slug: lacework, platform: greenhouse}
   # Add more here
+
+# Verified 2026-12-19 against each platform's public API (nonzero postings).
+# Not found on any of the three: CrewAI, Acuity, Sourcegraph, Graphite.
+# OpenAI (ashby: openai, 900+ postings) and Cognition are left out so they do not
+# swamp the feed; add them if the volume is wanted.
+dx_observability:
+  GameChanger: {slug: gamechanger, platform: ashby}
+  Vanta: {slug: vanta, platform: ashby}
+  Hex: {slug: hex, platform: ashby}
+  Chainguard: {slug: chainguard, platform: greenhouse}
+  Fanatics Commerce: {slug: fanaticscommerce, platform: greenhouse}
+  Honeycomb: {slug: honeycomb, platform: greenhouse}
+  Braintrust: {slug: braintrust, platform: ashby}
+  LangChain: {slug: langchain, platform: ashby}
+  Arize AI: {slug: arizeai, platform: greenhouse}
+  Grafana Labs: {slug: grafanalabs, platform: greenhouse}
+  Sentry: {slug: sentry, platform: ashby}
+  PostHog: {slug: posthog, platform: ashby}
+  LaunchDarkly: {slug: launchdarkly, platform: greenhouse}
+  incident.io: {slug: incident, platform: ashby}
+  PagerDuty: {slug: pagerduty, platform: greenhouse}
+  Discord: {slug: discord, platform: greenhouse}

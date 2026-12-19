@@ -59,7 +59,23 @@ defmodule BotArmyJobApplications.Scoring.Profile do
     "distributed" => ["distributed systems"],
     "backend" => ["backend engineer", "back end engineer", "backend"],
     "data" => ["data engineer", "data platform", "data infrastructure"],
-    "security" => ["security engineer", "application security", "appsec"]
+    "security" => ["security engineer", "application security", "appsec"],
+    "developer experience" => [
+      "developer experience",
+      "developer productivity",
+      "developer tooling",
+      "developer platform",
+      "engineering enablement",
+      "ai enablement",
+      "devex"
+    ],
+    "observability" => ["observability"],
+    "forward deployed" => [
+      "forward deployed",
+      "forward-deployed",
+      "solutions engineer",
+      "customer engineer"
+    ]
   }
 
   # Tokens that appear in nearly every posting. Matching them would put every

@@ -105,6 +105,31 @@ defmodule BotArmyJobApplications.Scoring.ProfileTest do
       assert "platform" in Profile.families_in("Staff Platform Engineer, Site Reliability")
     end
 
+    test "developer experience, observability and forward-deployed titles are families" do
+      assert "developer experience" in Profile.families_in("Senior AI Enablement Engineer")
+
+      assert "developer experience" in Profile.families_in(
+               "Staff Developer Productivity Engineer"
+             )
+
+      assert "observability" in Profile.families_in("Senior Observability Engineer")
+      assert "forward deployed" in Profile.families_in("Forward-Deployed Engineer, AI")
+      assert "forward deployed" in Profile.families_in("Solutions Engineer")
+    end
+
+    test "a family the resume never names is not covered" do
+      assert {:ok, profile} = Profile.from_markdown(sample())
+
+      refute "forward deployed" in profile.families
+    end
+
+    test "a resume that says forward-deployed covers that family" do
+      assert {:ok, profile} =
+               Profile.from_markdown("## Forward-Deployed Engineer\n\nCustomer-facing work.\n")
+
+      assert "forward deployed" in profile.families
+    end
+
     test "an unrelated title belongs to none" do
       assert Profile.families_in("Account Executive, Mid-Market") == []
     end
